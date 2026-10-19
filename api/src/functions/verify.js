@@ -1,0 +1,75 @@
+const { app } = require('@azure/functions')
+const { extractClaim } = require('../lib/claimExtraction')
+const { searchSources } = require('../lib/tavily')
+const { analyzeClaim } = require('../lib/gemini')
+
+function extractDomain(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
+/**
+ * Combina las fuentes reales (Tavily) con el análisis del modelo (Gemini)
+ * en la misma forma que espera ResultPanel en el frontend.
+ */
+function buildResponsePayload(sources, analysis) {
+  const stanceByUrl = new Map((analysis.sourceStances ?? []).map((s) => [s.url, s.stance]))
+
+  return {
+    verdict: analysis.verdict,
+    confidence: analysis.confidence,
+    explanation: analysis.explanation,
+    evidence: analysis.evidence,
+    sources: sources.map((s) => ({
+      name: s.title,
+      domain: extractDomain(s.url),
+      url: s.url,
+      stance: stanceByUrl.get(s.url) ?? 'context',
+    })),
+  }
+}
+
+app.http('verify', {
+  methods: ['POST'],
+  authLevel: 'anonymous',
+  route: 'verify',
+  handler: async (request, context) => {
+    let body
+    try {
+      body = await request.json()
+    } catch {
+      return { status: 400, jsonBody: { error: 'El cuerpo de la solicitud debe ser JSON válido.' } }
+    }
+
+    const text = body?.text?.trim()
+    if (!text || text.length < 10) {
+      return {
+        status: 400,
+        jsonBody: { error: 'Falta el texto a verificar (mínimo 10 caracteres).' },
+      }
+    }
+
+    try {
+      // 1) Identificar la afirmación puntual a verificar (US04) — evita que se
+      //    diluya en posts largos con mucho contexto alrededor de un solo dato.
+      const { claim, isLikelySatire } = await extractClaim(text)
+
+      // 2) Buscar fuentes sobre esa afirmación específica, no sobre el post entero.
+      const sources = await searchSources(claim)
+
+      // 3) Analizar con el texto completo como contexto + la señal de sátira.
+      const analysis = await analyzeClaim(claim, text, sources, isLikelySatire)
+
+      return { status: 200, jsonBody: buildResponsePayload(sources, analysis) }
+    } catch (err) {
+      context.error('Error en /verify:', err)
+      return {
+        status: 502,
+        jsonBody: { error: 'No se pudo completar la verificación. Intenta de nuevo en unos segundos.' },
+      }
+    }
+  },
+})
