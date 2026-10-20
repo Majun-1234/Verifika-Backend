@@ -28,14 +28,50 @@ api/
 
 ## Ejecución local
 
-Se requieren Node.js y npm compatibles con las dependencias bloqueadas, Azure Functions Core Tools compatible con Functions v4 y acceso a los servicios externos para una verificación real. El pipeline del repositorio de origen especifica Node.js 20.x; la compatibilidad con el host efectivo debe comprobarse antes de desplegar. No se instala Core Tools automáticamente desde este proyecto.
+Se requieren Node.js y npm compatibles con las dependencias bloqueadas y Azure Functions Core Tools v4. El lockfile resuelve `@azure/functions` 4.16.2, que requiere Node.js >=20. El pipeline de origen configura Node.js 20.x para su agente; eso no acredita el runtime desplegado. Según la [matriz de Azure Functions](https://learn.microsoft.com/en-us/azure/azure-functions/functions-versions?pivots=programming-language-javascript), consultada el 20-10-2026, las versiones soportadas de Node.js son 22 y 24. Node.js 22 es la última admitida en Linux Consumption. La configuración original declara Flex Consumption, pero el plan y runtime reales de Azure siguen pendientes de consulta. Node.js 24 es el entorno local validado, no una declaración del runtime de producción.
 
 1. Desde `api/`, instalar las dependencias con `npm ci`.
 2. Preparar localmente `local.settings.json` a partir de `local.settings.json.example` y configurar los ajustes necesarios mediante un canal seguro.
 3. Configurar el almacenamiento requerido por el host. Si se utiliza almacenamiento de desarrollo, disponer del emulador correspondiente.
 4. Ejecutar `npm start` desde `api/`; el script invoca `func start`.
 
-No versionar `local.settings.json`, archivos `.env`, claves, `node_modules` ni artefactos. Esta incorporación no añade reglas `.gitignore`; revisar los archivos seleccionados antes de cada commit. No incluir la configuración local con secretos en paquetes de despliegue.
+El `.gitignore` excluye `local.settings.json`, archivos `.env` y variantes, claves, dependencias, logs y artefactos. Conserva los ejemplos versionados. Las exclusiones de Git no excluyen automáticamente archivos de un ZIP: revisar también la lista de empaquetado. No usar credenciales de producción para las pruebas locales.
+
+## Pruebas aisladas
+
+Desde la raíz del repositorio:
+
+```sh
+node --test tests/verify.test.cjs
+```
+
+Se utiliza `node:test`, incluido en Node.js; no se agregan dependencias. La suite evalúa el código real de `verify.js` dentro de un contexto aislado con módulos simulados y sin acceso a proveedores. Comprueba registro, entradas inválidas, mínimo de diez caracteres, transformación de fuentes, estructura de respuesta y errores 502. Cuatro casos caracterizan el defecto existente para tipos distintos de texto; que esas pruebas pasen no significa que el defecto esté corregido.
+
+Para revisar sintaxis: ejecutar `node --check` sobre cada archivo JavaScript de `api/src/`.
+
+## Validación local de Fase 4 — 20-10-2026
+
+- Entorno: Windows, Node.js 24.16.0, Core Tools 4.13.0, runtime local 4.1051.300.26316.
+- `npm ci --no-audit --no-fund`: correcto, sin cambios del lockfile.
+- Sintaxis de los cuatro módulos: correcta. Suite aislada: 16 pruebas aprobadas.
+- Core Tools leyó `api/host.json`, cargó `src/functions/verify.js` y registró `verify` como POST en `/api/verify`, con el paquete real `@azure/functions` 4.16.2.
+- La descarga del extension bundle no estuvo disponible por restricciones de red; el host utilizó la versión 4.37.1 previamente almacenada.
+- Se desactivó telemetría de Core Tools y se dejaron vacíos, en el entorno del proceso, los ajustes de almacenamiento, las claves de proveedores y las conexiones de Application Insights. No se invocaron Gemini ni Tavily.
+- El host inició y atendió solicitudes, pero reportó almacenamiento **Unhealthy** por no poder crear el cliente de `AzureWebJobsStorage`. Este arranque no demuestra un host completamente saludable.
+- HTTP real en `localhost:7075`: JSON malformado, objeto sin `text` y texto corto devolvieron 400 con `error` textual. `text: 42` devolvió 500, confirmando un defecto de validación.
+- El host fue detenido al terminar. No se verificó una respuesta 200 real con proveedores ni un despliegue.
+
+Para reproducir únicamente los casos negativos sin consumir APIs, arrancar desde `api/` con `FUNCTIONS_WORKER_RUNTIME=node`, sin claves de proveedores ni configuración de producción, y ejecutar `func start --port 7075`. No sobrescribir un `local.settings.json` existente: usar una copia de trabajo aislada y ajustes exclusivamente locales. Enviar solamente JSON inválido, `{}`, `{"text":"corto"}` o `{"text":42}` mediante POST JSON a `http://localhost:7075/api/verify`. Para completar la validación de salud se requiere configurar almacenamiento local y comprobar su disponibilidad.
+
+## Hallazgos pendientes
+
+1. `body?.text?.trim()` no valida el tipo y se ejecuta fuera del bloque de captura del procesamiento. Números, booleanos, listas y objetos causan un error no controlado; cambiar ese comportamiento requiere una decisión explícita.
+2. La función declara acceso anónimo y no implementa límites de frecuencia ni límite máximo de texto. Los controles efectivos de Azure no están verificados.
+3. Las llamadas externas no tienen timeout explícito ni validación local completa de la respuesta del modelo. Los cuerpos de errores de proveedores pueden llegar a los logs.
+4. CORS efectivo y el acceso desde las redes sociales deben comprobarse con la extensión. No se añadió CORS permisivo.
+5. El esquema satisfactorio conserva los campos consumidos por `src/lib/apiClient.js` y `src/components/ResultPanel.jsx` del frontend fuente. La simulación no equivale a una prueba de extremo a extremo.
+
+No se corrigieron estos puntos mediante cambios de negocio, contrato, arquitectura o dependencias productivas.
 
 ## Variables de entorno
 
@@ -61,6 +97,8 @@ El handler devuelve 400 para JSON inválido o texto insuficiente, y 502 para err
 ## Empaquetado previsto
 
 El contenido de `api/` debe ser la raíz del paquete: `host.json`, `package.json` y `src/` deben quedar directamente dentro del ZIP, sin una carpeta exterior `api/`. Las dependencias de ejecución deben resolverse conforme al mecanismo de despliegue elegido. No se crea ni ejecuta un despliegue en esta incorporación.
+
+En Fase 4 se generó e inspeccionó localmente `artifacts/verifika-api-phase4.zip` (no versionado ni publicado). Contiene los siete archivos productivos de `api/` —excluido el ejemplo local— y archivos de ejecución, manifiestos y licencias de las dependencias instaladas: 20 entradas. Se excluyeron configuraciones locales, ejemplos, pruebas, documentación de dependencias, sourcemaps y archivos Git. SHA-256 del ZIP inspeccionado: `836d6a61ffa8c121b4e9aa1a2f1d1ad2bba6c7158c3e2b2c938ecd81d86c9567`. La inspección del ZIP no acredita un despliegue ni su ejecución en Azure.
 
 ## Procedencia y recuperación
 

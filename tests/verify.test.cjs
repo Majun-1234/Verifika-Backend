@@ -1,0 +1,120 @@
+// Pruebas del handler real con módulos simulados: no cargan proveedores ni red.
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+
+const source = fs.readFileSync(path.join(__dirname, '../api/src/functions/verify.js'), 'utf8')
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+function fixture(failAt) {
+  const calls = []
+  const errors = []
+  let registration
+  const sources = [
+    { title: 'Fuente A', url: 'https://www.example.org/a', content: 'Evidencia simulada' },
+    { title: 'Fuente B', url: 'https://example.net/b', content: 'Contexto simulado' },
+  ]
+  const analysis = {
+    verdict: 'caution', confidence: 54, explanation: 'Evaluación simulada',
+    evidence: 'Evidencia de prueba',
+    sourceStances: [{ url: sources[0].url, stance: 'supports' }],
+  }
+  const dependency = (name, result) => async (...args) => {
+    calls.push({ name, args: plain(args) })
+    if (failAt === name) throw new Error('Fallo simulado interno')
+    return result
+  }
+  const modules = {
+    '@azure/functions': { app: { http: (name, options) => { registration = { name, ...options } } } },
+    '../lib/claimExtraction': { extractClaim: dependency('extract', { claim: 'Afirmación', isLikelySatire: false }) },
+    '../lib/tavily': { searchSources: dependency('search', sources) },
+    '../lib/gemini': { analyzeClaim: dependency('analyze', analysis) },
+  }
+  vm.runInNewContext(source, {
+    URL,
+    require: (name) => {
+      if (!Object.hasOwn(modules, name)) throw new Error(`Dependencia no permitida: ${name}`)
+      return modules[name]
+    },
+    fetch: () => { throw new Error('Red prohibida en pruebas') },
+  }, { filename: 'verify.js', timeout: 1000 })
+  return {
+    registration, calls, errors, sources, analysis,
+    run: (body) => registration.handler(
+      { json: async () => body },
+      { error: (...args) => errors.push(args) },
+    ),
+  }
+}
+
+test('registra verify como POST anónimo en la ruta verify', () => {
+  const { registration } = fixture()
+  assert.equal(registration.name, 'verify')
+  assert.equal(registration.route, 'verify')
+  assert.deepEqual(plain(registration.methods), ['POST'])
+  assert.equal(registration.authLevel, 'anonymous')
+})
+
+test('JSON inválido produce 400 sin invocar proveedores', async () => {
+  const f = fixture()
+  const result = await f.registration.handler(
+    { json: async () => { throw new SyntaxError('JSON inválido') } },
+    { error: () => assert.fail('No debe registrar error de proveedor') },
+  )
+  assert.equal(result.status, 400)
+  assert.equal(typeof result.jsonBody.error, 'string')
+  assert.equal(f.calls.length, 0)
+})
+
+for (const [name, body] of [
+  ['cuerpo nulo', null], ['sin texto', {}], ['texto nulo', { text: null }],
+  ['texto vacío', { text: '' }], ['espacios', { text: '  ' }],
+  ['nueve caracteres', { text: '123456789' }],
+]) {
+  test(`${name}: 400 sin proveedores`, async () => {
+    const f = fixture()
+    assert.equal((await f.run(body)).status, 400)
+    assert.equal(f.calls.length, 0)
+  })
+}
+
+test('diez caracteres y espacios: flujo y contrato de respuesta compatibles', async () => {
+  const f = fixture()
+  const result = plain(await f.run({ text: '  1234567890  ' }))
+  assert.equal(result.status, 200)
+  assert.deepEqual(f.calls.map((c) => c.name), ['extract', 'search', 'analyze'])
+  assert.deepEqual(f.calls[0].args, ['1234567890'])
+  assert.deepEqual(f.calls[1].args, ['Afirmación'])
+  assert.deepEqual(f.calls[2].args, ['Afirmación', '1234567890', f.sources, false])
+  assert.deepEqual(result.jsonBody, {
+    verdict: 'caution', confidence: 54, explanation: 'Evaluación simulada',
+    evidence: 'Evidencia de prueba',
+    sources: [
+      { name: 'Fuente A', domain: 'example.org', url: 'https://www.example.org/a', stance: 'supports' },
+      { name: 'Fuente B', domain: 'example.net', url: 'https://example.net/b', stance: 'context' },
+    ],
+  })
+})
+
+for (const failAt of ['extract', 'search', 'analyze']) {
+  test(`fallo en ${failAt}: 502 genérico y detención del flujo`, async () => {
+    const f = fixture(failAt)
+    const result = await f.run({ text: '1234567890' })
+    assert.equal(result.status, 502)
+    assert.equal(typeof result.jsonBody.error, 'string')
+    assert.ok(!result.jsonBody.error.includes('Fallo simulado interno'))
+    assert.equal(f.errors.length, 1)
+    assert.equal(f.calls.at(-1).name, failAt)
+  })
+}
+
+// Caracterización de un defecto existente, no comportamiento deseado.
+for (const text of [42, true, [], {}]) {
+  test(`limitación conocida: text de tipo ${typeof text} rechaza fuera del catch`, async () => {
+    const f = fixture()
+    await assert.rejects(f.run({ text }), (error) => error.name === 'TypeError')
+    assert.equal(f.calls.length, 0)
+  })
+}
