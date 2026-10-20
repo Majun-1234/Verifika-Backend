@@ -110,11 +110,15 @@ for (const failAt of ['extract', 'search', 'analyze']) {
   })
 }
 
-// Caracterización de un defecto existente, no comportamiento deseado.
 for (const text of [42, true, [], {}]) {
-  test(`limitación conocida: text de tipo ${typeof text} rechaza fuera del catch`, async () => {
+  test(`text de tipo ${Array.isArray(text) ? 'array' : typeof text}: 400 sin proveedores`, async () => {
     const f = fixture()
-    await assert.rejects(f.run({ text }), (error) => error.name === 'TypeError')
+    const result = await f.run({ text })
+    assert.equal(result.status, 400)
+    assert.deepEqual(plain(result.jsonBody), {
+      error: 'Falta el texto a verificar (mínimo 10 caracteres).',
+    })
     assert.equal(f.calls.length, 0)
+    assert.equal(f.errors.length, 0)
   })
 }

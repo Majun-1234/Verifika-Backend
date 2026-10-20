@@ -4,7 +4,7 @@ Backend de Verifika para recibir texto, extraer una afirmación verificable, bus
 
 ## Estado de esta incorporación
 
-El código de `api/` se conserva sin cambios respecto de su origen. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
+La extracción conservó el código original. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecen intactos. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
 
 ## Tecnologías y estructura
 
@@ -45,7 +45,7 @@ Desde la raíz del repositorio:
 node --test tests/verify.test.cjs
 ```
 
-Se utiliza `node:test`, incluido en Node.js; no se agregan dependencias. La suite evalúa el código real de `verify.js` dentro de un contexto aislado con módulos simulados y sin acceso a proveedores. Comprueba registro, entradas inválidas, mínimo de diez caracteres, transformación de fuentes, estructura de respuesta y errores 502. Cuatro casos caracterizan el defecto existente para tipos distintos de texto; que esas pruebas pasen no significa que el defecto esté corregido.
+Se utiliza `node:test`, incluido en Node.js; no se agregan dependencias. La suite evalúa el código real de `verify.js` dentro de un contexto aislado con módulos simulados y sin acceso a proveedores. Comprueba registro, entradas inválidas, mínimo de diez caracteres, transformación de fuentes, estructura de respuesta y errores 502. Cuatro casos comprueban que números, booleanos, arreglos y objetos reciben 400 con el mensaje de error existente, sin invocar proveedores.
 
 Para revisar sintaxis: ejecutar `node --check` sobre cada archivo JavaScript de `api/src/`.
 
@@ -63,15 +63,24 @@ Para revisar sintaxis: ejecutar `node --check` sobre cada archivo JavaScript de 
 
 Para reproducir únicamente los casos negativos sin consumir APIs, arrancar desde `api/` con `FUNCTIONS_WORKER_RUNTIME=node`, sin claves de proveedores ni configuración de producción, y ejecutar `func start --port 7075`. No sobrescribir un `local.settings.json` existente: usar una copia de trabajo aislada y ajustes exclusivamente locales. Enviar solamente JSON inválido, `{}`, `{"text":"corto"}` o `{"text":42}` mediante POST JSON a `http://localhost:7075/api/verify`. Para completar la validación de salud se requiere configurar almacenamiento local y comprobar su disponibilidad.
 
+## Corrección de Fase 4.1 — 20-10-2026
+
+Se comprueba `typeof body?.text === 'string'` antes de ejecutar `trim()`. Los tipos incorrectos siguen la validación existente de texto inválido: HTTP 400 con `{ error: 'Falta el texto a verificar (mínimo 10 caracteres).' }`. No se convierten valores a cadenas. Se conservan longitud mínima, tratamiento de espacios, lógica de proveedores y respuestas satisfactorias.
+
+Antes de la corrección, las pruebas actualizadas produjeron 12 aprobadas y cuatro fallidas por TypeError. Después: 16 aprobadas y cero fallidas; sintaxis correcta. Core Tools 4.13.0, runtime local 4.1051.300.26316 y Node.js 24.16.0 registraron `verify`. Nueve solicitudes HTTP locales confirmaron 400 y el mensaje esperado: número, booleano, arreglo, objeto, campo ausente, cadena vacía, espacios, nueve caracteres y JSON malformado.
+
+Las respuestas satisfactorias y errores de proveedores se validaron con simulaciones. No se utilizaron proveedores externos reales. Persisten las advertencias del bundle 4.37.1 en caché y almacenamiento Unhealthy sin configurar. El host fue detenido al finalizar. El resultado 500 documentado en Fase 4 es un antecedente histórico del defecto ya corregido.
+
+El ZIP de Fase 4 y la huella original de `api/` documentados más abajo son referencias históricas: no representan el código corregido. El paquete debe regenerarse y validarse antes de cualquier uso posterior.
+
 ## Hallazgos pendientes
 
-1. `body?.text?.trim()` no valida el tipo y se ejecuta fuera del bloque de captura del procesamiento. Números, booleanos, listas y objetos causan un error no controlado; cambiar ese comportamiento requiere una decisión explícita.
-2. La función declara acceso anónimo y no implementa límites de frecuencia ni límite máximo de texto. Los controles efectivos de Azure no están verificados.
-3. Las llamadas externas no tienen timeout explícito ni validación local completa de la respuesta del modelo. Los cuerpos de errores de proveedores pueden llegar a los logs.
-4. CORS efectivo y el acceso desde las redes sociales deben comprobarse con la extensión. No se añadió CORS permisivo.
-5. El esquema satisfactorio conserva los campos consumidos por `src/lib/apiClient.js` y `src/components/ResultPanel.jsx` del frontend fuente. La simulación no equivale a una prueba de extremo a extremo.
+1. La función declara acceso anónimo y no implementa límites de frecuencia ni límite máximo de texto. Los controles efectivos de Azure no están verificados.
+2. Las llamadas externas no tienen timeout explícito ni validación local completa de la respuesta del modelo. Los cuerpos de errores de proveedores pueden llegar a los logs.
+3. CORS efectivo y el acceso desde las redes sociales deben comprobarse con la extensión. No se añadió CORS permisivo.
+4. El esquema satisfactorio conserva los campos consumidos por `src/lib/apiClient.js` y `src/components/ResultPanel.jsx` del frontend fuente. La simulación no equivale a una prueba de extremo a extremo.
 
-No se corrigieron estos puntos mediante cambios de negocio, contrato, arquitectura o dependencias productivas.
+Los hallazgos pendientes no se modificaron en Fase 4.1. No se alteraron la lógica de negocio, el contrato de solicitudes válidas, la arquitectura ni las dependencias productivas.
 
 ## Variables de entorno
 

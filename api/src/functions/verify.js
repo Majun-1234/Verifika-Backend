@@ -44,7 +44,7 @@ app.http('verify', {
       return { status: 400, jsonBody: { error: 'El cuerpo de la solicitud debe ser JSON válido.' } }
     }
 
-    const text = body?.text?.trim()
+    const text = typeof body?.text === 'string' ? body.text.trim() : ''
     if (!text || text.length < 10) {
       return {
         status: 400,
