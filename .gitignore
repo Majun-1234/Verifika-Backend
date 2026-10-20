@@ -1,0 +1,35 @@
+# Dependencias y resultados locales
+node_modules/
+coverage/
+dist/
+build/
+artifacts/
+*.zip
+*.log
+*.tmp
+*.temp
+.cache/
+tmp/
+temp/
+
+# Variables y configuración sensible; conservar ejemplos
+.env
+.env.*
+!.env.example
+!**/.env.example
+local.settings.json
+local.settings.*.json
+*.local
+.azure/
+.swa/
+.vscode/
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Archivos del sistema y editores
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
