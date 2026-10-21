@@ -4,7 +4,7 @@ Backend de Verifika para recibir texto, extraer una afirmación verificable, bus
 
 ## Estado de esta incorporación
 
-La extracción conservó el código original. La Fase 4.3 agrega limites, cancelacion de proveedores y registros seguros; consultar su seccion al final. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecen intactos. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
+La extracción conservó el código original. La Fase 4.3 agrega limites, cancelacion de proveedores y registros seguros; consultar su seccion al final. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecieron intactos en aquella fase. La Fase 4.5 valida los esquemas de proveedores sin cambiar prompts ni dependencias. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
 
 ## Tecnologías y estructura
 
@@ -21,6 +21,8 @@ api/
     └── lib/
         ├── claimExtraction.js
         ├── gemini.js
+        ├── providerHttp.js
+        ├── responseValidation.js
         └── tavily.js
 ```
 
@@ -163,3 +165,21 @@ Recomendacion: revisar primero cuotas y alertas de proveedores; luego disenar id
 Referencias: https://learn.microsoft.com/en-us/azure/api-management/api-management-sample-flexible-throttling ; https://learn.microsoft.com/en-us/azure/api-management/rate-limit-policy ; https://developer.chrome.com/docs/extensions/reference/api/identity ; https://nodejs.org/api/globals.html#class-abortcontroller
 
 Pendientes: almacenamiento local saludable, pruebas de extremo a extremo autorizadas, medir latencias reales y validar limites con contenido representativo, esquema de respuesta del modelo, controles de abuso y telemetria de plataforma, y recuperacion del paquete desplegado. Esta fase no habilita pipelines, no integra main, no modifica frontend ni despliega Azure.
+
+## Fase 4.5: validacion de respuestas de proveedores
+
+Base revisada: 68b2a5b78da8c2336f0c4cd0fa43432ccebfc10c. Se agrega responseValidation.js con JavaScript nativo; no se cambian modelos, prompts, parametros de busqueda, dependencias, timeouts ni contrato publico de respuestas validas.
+
+- Gemini: se exige objeto con candidates como arreglo y primer candidato con content.parts como arreglo y primera parte con text de tipo cadena. Se interpreta esa cadena como JSON, conservando la seleccion del primer candidato y parte que ya hacia el backend. Envolturas o JSON invalidos producen INVALID_RESPONSE sin conservar el mensaje de SyntaxError ni contenido del proveedor.
+- Extraccion: objeto con claim textual e isLikelySatire booleano, ambos obligatorios. No se convierten tipos ni se crean valores por defecto.
+- Analisis: objeto con verdict en trust/caution/alert/neutral; confidence numerico finito entre 0 y 100 inclusive; explanation y evidence textuales; sourceStances como arreglo. Cada postura requiere url textual y stance en supports/contradicts/context. Se admiten decimales: el frontend calcula el porcentaje y no exige enteros, aunque el esquema enviado a Gemini sigue solicitando INTEGER.
+- Las cadenas vacias se conservan: los esquemas existentes no declaran longitud minima para estos campos. Esta fase garantiza estructura y tipos, no suficiencia semantica. sourceStances puede estar vacio; si no existe postura para una fuente se conserva el fallback context del handler.
+- Tavily: objeto con results como arreglo obligatorio. results: [] es una busqueda valida sin resultados; results ausente, null o de otro tipo es una respuesta malformada. Cada elemento debe ser objeto con title y url textuales. content puede ser cadena, null o estar ausente, tal como lo toleraba el procesamiento anterior.
+- Politica de fuentes invalidas: rechazar toda la respuesta con 502, sin descartar elementos silenciosamente ni inventar fuentes. Asi no se confunde una respuesta defectuosa con ausencia de evidencia ni se presenta una seleccion parcial no declarada.
+- Todos los fallos de esquema usan ProviderError('INVALID_RESPONSE'); el manejador conserva HTTP 502 y su mensaje publico generico. Logs limitados a operacion y categoria; sin respuestas, textos, URLs ni claves.
+
+Contrato contrastado con apiClient.js, ResultPanel.jsx, StatusRing.jsx y SourceChip.jsx del frontend original 00778ed61283337ccda456003ca0530750afd0fe. La transformacion conserva verdict, confidence, explanation, evidence y sources; cada fuente conserva name, domain, url y stance. Referencia de estructura Tavily: https://docs.tavily.com/documentation/api-reference/endpoint/search (consulta documental, sin llamadas a su API).
+
+Validacion: Node.js 24.16.0; 38/38 pruebas antes y 106/106 despues, sin fallos ni omitidas. Suite con modulos reales y fetch simulado, entorno ficticio y reloj manual. Casos de ausencia y tipos incorrectos, porcentajes fuera de rango, NaN/Infinity mediante llamada directa al validador (JSON no los representa), envolturas invalidas, fuentes incompletas, busqueda vacia, contrato 200 y 502, y ausencia de filtracion de marcadores sensibles. Se mantienen las pruebas de limite de entrada, timeout individual/compartido, cancelacion y liberacion de temporizadores. Sintaxis de los seis modulos productivos correcta. npm.cmd --prefix api ci --no-audit --no-fund correcto; package.json y package-lock.json sin cambios. Sin proveedores reales, credenciales productivas ni despliegues.
+
+Limitaciones: no se verifica veracidad, correspondencia semantica entre posturas y fuentes, accesibilidad de URLs ni protocolos de enlaces. No se incorporan restricciones nuevas de longitud para respuestas ni rechazo de campos adicionales no consumidos. El host local saludable, controles de abuso, limites de cuerpo HTTP, telemetria de plataforma y recuperacion del paquete productivo siguen pendientes. Esta fase no equivale a una prueba de extremo a extremo con Azure o proveedores reales ni autoriza despliegue.

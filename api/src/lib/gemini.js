@@ -1,3 +1,4 @@
+const { parseGeminiResponse, validateAnalysis } = require('./responseValidation')
 const { fetchJson, ProviderError, GEMINI_TIMEOUT_MS } = require('./providerHttp')
 const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
@@ -95,12 +96,7 @@ async function analyzeClaim(claim, originalText, sources, isLikelySatire, signal
       },
     }),
   }, GEMINI_TIMEOUT_MS, signal)
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text
-  if (!rawText) {
-    throw new Error('Gemini no devolvió contenido analizable')
-  }
-
-  return JSON.parse(rawText)
+  return validateAnalysis(parseGeminiResponse(data))
 }
 
 module.exports = { analyzeClaim }

@@ -1,0 +1,45 @@
+const { ProviderError } = require('./providerHttp')
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isText = (value) => typeof value === 'string'
+function requireValid(condition) {
+  if (!condition) throw new ProviderError('INVALID_RESPONSE')
+}
+function parseGeminiResponse(data) {
+  requireValid(isObject(data) && Array.isArray(data.candidates))
+  const candidate = data.candidates[0]
+  requireValid(isObject(candidate) && isObject(candidate.content) && Array.isArray(candidate.content.parts))
+  const part = candidate.content.parts[0]
+  requireValid(isObject(part) && isText(part.text))
+  try {
+    return JSON.parse(part.text)
+  } catch {
+    // No conservar el SyntaxError: puede contener fragmentos del proveedor.
+    throw new ProviderError('INVALID_RESPONSE')
+  }
+}
+function validateExtraction(value) {
+  requireValid(isObject(value) && isText(value.claim) && typeof value.isLikelySatire === 'boolean')
+  return value
+}
+function validateAnalysis(value) {
+  requireValid(isObject(value)
+    && ['trust', 'caution', 'alert', 'neutral'].includes(value.verdict)
+    && Number.isFinite(value.confidence) && value.confidence >= 0 && value.confidence <= 100
+    && isText(value.explanation) && isText(value.evidence)
+    && Array.isArray(value.sourceStances))
+  for (const source of value.sourceStances) {
+    requireValid(isObject(source) && isText(source.url)
+      && ['supports', 'contradicts', 'context'].includes(source.stance))
+  }
+  return value
+}
+function validateSearch(value) {
+  requireValid(isObject(value) && Array.isArray(value.results))
+  // Rechazar el conjunto si contiene elementos invalidos; no inventar ni omitir fuentes.
+  for (const source of value.results) {
+    requireValid(isObject(source) && isText(source.title) && isText(source.url)
+      && (source.content == null || isText(source.content)))
+  }
+  return value.results
+}
+module.exports = { parseGeminiResponse, validateExtraction, validateAnalysis, validateSearch }

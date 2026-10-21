@@ -1,3 +1,4 @@
+const { validateSearch } = require('./responseValidation')
 const { fetchJson, ProviderError, TAVILY_TIMEOUT_MS } = require('./providerHttp')
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 
@@ -24,7 +25,7 @@ async function searchSources(claim, signal) {
     }),
   }, TAVILY_TIMEOUT_MS, signal)
 
-  return (data.results ?? []).map((r) => ({
+  return validateSearch(data).map((r) => ({
     title: r.title,
     url: r.url,
     content: r.content,
