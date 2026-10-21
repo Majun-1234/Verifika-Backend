@@ -4,7 +4,7 @@ Backend de Verifika para recibir texto, extraer una afirmación verificable, bus
 
 ## Estado de esta incorporación
 
-La extracción conservó el código original. La Fase 4.3 agrega limites, cancelacion de proveedores y registros seguros; consultar su seccion al final. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecieron intactos en aquella fase. La Fase 4.5 valida los esquemas de proveedores sin cambiar prompts ni dependencias. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
+La extracción conservó el código original. La Fase 4.3 agrega limites, cancelacion de proveedores y registros seguros; consultar su seccion al final. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecieron intactos en aquella fase. La Fase 4.5 valida los esquemas de proveedores sin cambiar prompts ni dependencias. Hasta Fase 4.5 esta rama no incorporaba pipelines ni infraestructura. Fase 5.1 agrega solo YAML de CI, sin definicion remota ni despliegue. Esta incorporacion no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
 
 ## Tecnologías y estructura
 
@@ -183,3 +183,65 @@ Contrato contrastado con apiClient.js, ResultPanel.jsx, StatusRing.jsx y SourceC
 Validacion: Node.js 24.16.0; 38/38 pruebas antes y 106/106 despues, sin fallos ni omitidas. Suite con modulos reales y fetch simulado, entorno ficticio y reloj manual. Casos de ausencia y tipos incorrectos, porcentajes fuera de rango, NaN/Infinity mediante llamada directa al validador (JSON no los representa), envolturas invalidas, fuentes incompletas, busqueda vacia, contrato 200 y 502, y ausencia de filtracion de marcadores sensibles. Se mantienen las pruebas de limite de entrada, timeout individual/compartido, cancelacion y liberacion de temporizadores. Sintaxis de los seis modulos productivos correcta. npm.cmd --prefix api ci --no-audit --no-fund correcto; package.json y package-lock.json sin cambios. Sin proveedores reales, credenciales productivas ni despliegues.
 
 Limitaciones: no se verifica veracidad, correspondencia semantica entre posturas y fuentes, accesibilidad de URLs ni protocolos de enlaces. No se incorporan restricciones nuevas de longitud para respuestas ni rechazo de campos adicionales no consumidos. El host local saludable, controles de abuso, limites de cuerpo HTTP, telemetria de plataforma y recuperacion del paquete productivo siguen pendientes. Esta fase no equivale a una prueba de extremo a extremo con Azure o proveedores reales ni autoriza despliegue.
+
+## Fase 5.1: CI independiente, sin despliegue
+
+Preparado desde main 5658f50b9a00ff537680a5b1ccd0117d9931f2f7 (PR #5), en feature/backend-ci. El archivo azure-pipelines.yml no crea una definicion de Azure Pipeline por si solo. No se crearon definiciones, politicas, PR, ejecuciones ni despliegues en esta fase.
+
+### Flujo
+
+1. Agente Microsoft hospedado ubuntu-24.04, sujeto a permisos y cupo de la organizacion.
+2. NodeTool@0 selecciona Node.js 24.16.0, version exacta validada localmente. Actualizarla requiere una revision posterior.
+3. npm ci --no-audit --no-fund desde api/. package.json solo declara start (func start); CI no invoca ese script. No hay scripts npm de ciclo de instalacion en el proyecto.
+4. node --check para todos los archivos .js de api/src/ y para scripts/ci-tests.cjs.
+5. Una ejecucion de node:test produce JUnit y LCOV en artifacts/ci/ con reporteros nativos, sin dependencias agregadas al proyecto.
+6. PublishTestResults@2 publica JUnit incluso si fallan pruebas. Falla ante pruebas fallidas, resultados ausentes o error de publicacion; no se utiliza continueOnError. Bash conserva el codigo de fallo con set -euo pipefail.
+7. PublishPipelineArtifact@1 conserva exclusivamente artifacts/ci/ como backend-ci-reports. Son reportes diagnosticos, no un paquete desplegable.
+
+scripts/ci-tests.cjs descubre los archivos tests/*.test.cjs y los agrupa en suites de node:test sin modificar los casos existentes. Esto produce testsuites/testsuite/testcase, estructura documentada por Azure, en lugar de los testcase directamente bajo testsuites que generaba la ejecucion sin agrupador. La aceptacion real por PublishTestResults@2 queda pendiente de una ejecucion autorizada.
+
+### Disparadores y PR
+
+CI explicito para main, feature/* y fix/*; batch: true agrupa cambios mientras corre una validacion de la misma rama. Filtros de rutas: api/**, tests/**, scripts/** y azure-pipelines.yml. Cambios solo de documentacion no disparan CI. No hay schedules, recursos de otros pipelines ni disparador YAML pr.
+
+Azure Repos Git requiere politica de Build validation sobre main para validar PR. No se configuro esa politica. Cuando se autorice, revisar la coexistencia con CI de ramas: una ejecucion de rama y otra de validacion del merge de PR pueden coexistir. batch no elimina esta duplicidad; si no se desean ambas, reducir los triggers de ramas en una fase autorizada. Crear solo una definicion de CI backend y conservar 2/3 deshabilitados.
+
+### Reproduccion local
+
+Desde api/: npm ci --no-audit --no-fund. Desde la raiz, crear artifacts/ci/ y ejecutar:
+
+~~~sh
+node --test --experimental-test-coverage --test-coverage-include='api/src/**' --test-reporter=junit --test-reporter-destination=artifacts/ci/junit.xml --test-reporter=lcov --test-reporter-destination=artifacts/ci/coverage.lcov scripts/ci-tests.cjs
+~~~
+
+Validado en Windows con Node.js 24.16.0 y Git Bash: los tres bloques Bash del YAML terminaron con codigo 0; JUnit contiene dos suites y 106 casos, cero fallos. Un ensayo separado no versionado con fallo deliberado produjo exit 1 y un failure en JUnit. La primera prueba exploratoria con tres reporteros produjo MaxListenersExceededWarning; la configuracion final usa dos y no reprodujo la advertencia. Sintaxis productiva y del agrupador correcta; dependencias y lockfile sin cambios.
+
+YAML analizado sin errores ni claves duplicadas con yaml 2.8.1 instalado exclusivamente en artifacts/ci-audit/yaml-parser, sin scripts de instalacion. Es herramienta local de auditoria ignorada por Git, no dependencia ni paso del pipeline. Se comprobaron tareas permitidas, condiciones, rutas y directorios. No se simula una validacion de servidor de Azure ni una ejecucion en Linux hospedado.
+
+### Cobertura: generacion, conservacion y umbral
+
+Node genera LCOV nativo con experimental-test-coverage. La medicion inicial local registra 354/369 lineas (95.93%) en seis archivos productivos. Es diagnostica: los tests del handler en verify.test.cjs cargan un vm con filename relativo verify.js, que queda fuera del filtro api/src/**; por ello parte de su ejecucion no se atribuye al archivo productivo. No usar ese porcentaje como cobertura exhaustiva o criterio de aprobacion.
+
+Se conserva coverage.lcov como artefacto, pero no se publica una pestaña de cobertura mediante PublishCodeCoverageResults@2. Esa tarea admite LCOV, pero documenta un prerrequisito .NET y la medicion necesita corregir primero la atribucion de VM. No se agregan convertidores, herramientas de cobertura ni umbrales. No se modifica codigo productivo para alterar metricas.
+
+### Seguridad y activacion pendiente
+
+El YAML no contiene AzureFunctionApp, AzureCLI, AzurePowerShell, service connections, variables secretas, plantillas externas, comandos de despliegue ni empaquetado productivo. Checkout no conserva credenciales. Las pruebas usan proveedores simulados; no requieren claves de Gemini/Tavily, almacenamiento ni Application Insights. El agente necesita acceso a Azure DevOps, descarga de Node y registro npm, no a recursos productivos Azure.
+
+Antes de ejecutar se requiere autorizacion adicional para crear una definicion vinculada a IngSoftware-Backend y /azure-pipelines.yml en feature/backend-ci, acceso de lectura al repositorio para la identidad Build Service, permiso de uso del pool Azure Pipelines y capacidad de agentes Microsoft hospedados, permiso para encolar builds y publicar resultados/artefactos. Verificar permisos efectivos y no conceder privilegios de Azure ni conexiones de servicio.
+
+Tras autorizar una primera ejecucion, comprobar seleccion de rama/commit, version de Node, 106 casos visibles en Tests, fallo del job ante pruebas fallidas y artefacto diagnostico. La posterior politica de validacion de PR requiere permisos de administracion de politicas y autorizacion separada. No se creo PR borrador.
+
+Referencias: [Node.js 24 test runner](https://nodejs.org/docs/latest-v24.x/api/test.html), [PublishTestResults@2](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/publish-test-results-v2?view=azure-pipelines), [Azure Repos y triggers](https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/azure-repos-git?view=azure-devops), [PublishCodeCoverageResults@2](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/publish-code-coverage-results-v2?view=azure-pipelines).
+
+## Fase 5.3: CI de main y validacion futura de PR
+
+El trigger automatico queda limitado a main, conservando batch y los filtros api/**, tests/**, scripts/** y azure-pipelines.yml. Las tareas de instalacion, sintaxis, pruebas, JUnit y reportes diagnosticos no cambian. No se agrega pr: porque Azure Repos Git utiliza politicas de Build Validation.
+
+Los pushes futuros a feature/* y fix/* no ejecutaran este CI por trigger YAML. Sigue disponible la ejecucion manual seleccionando rama y commit. Hasta activar una politica, las PR no tienen validacion automatica obligatoria garantizada. Tras activarla, una validacion del merge propuesto y el CI posterior al merge cumplen funciones distintas y son intencionales.
+
+Primera ejecucion verificada: pipeline ID 4, build 17 / 20261021.1, commit 8657a8b7885837711e3aa79f3c86b2c8d9d83daa: https://dev.azure.com/mpereza16/Taller%20ING%20software/_build/results?buildId=17 . No contiene despliegues.
+
+Propuesta pendiente de autorizacion: Build Validation sobre main, pipeline Verifika Backend CI (ID 4), Automatic, Required, expiracion inmediata cuando cambie main y sin filtros de rutas para validar todas las PR. El proyecto es pequeno y la suite rapida; validar todas las PR evita omitir cambios de configuracion o rutas nuevas. Los filtros del trigger CI posterior al merge se conservan. Recomendada activacion antes de completar esta PR, tras verificar que la politica puede ejecutar el YAML de la rama/merge propuesto; si hay una limitacion de arranque por no existir aun YAML en main, documentarla antes de decidir otra secuencia. No se configuraron politicas ni auto-complete ni se realizo merge.
+
+Limitaciones de auditoria: el conector disponible no expone politicas de rama ni Azure Resource Manager. No se infiere ausencia de politicas ni se certifica el estado de la Function App mediante esta fase. La validacion y reportes de cobertura siguen teniendo las limitaciones descritas en Fase 5.1.
