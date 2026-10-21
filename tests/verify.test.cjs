@@ -22,11 +22,12 @@ function fixture(failAt) {
     sourceStances: [{ url: sources[0].url, stance: 'supports' }],
   }
   const dependency = (name, result) => async (...args) => {
-    calls.push({ name, args: plain(args) })
-    if (failAt === name) throw new Error('Fallo simulado interno')
+    calls.push({ name, args: plain(args.slice(0, -1)) })
+    if (failAt === name) throw new Error('Fallo simulado interno SECRET_CANARY user-content https://secret.invalid/?key=CANARY')
     return result
   }
   const modules = {
+    '../lib/providerHttp': require('../api/src/lib/providerHttp'),
     '@azure/functions': { app: { http: (name, options) => { registration = { name, ...options } } } },
     '../lib/claimExtraction': { extractClaim: dependency('extract', { claim: 'Afirmación', isLikelySatire: false }) },
     '../lib/tavily': { searchSources: dependency('search', sources) },
@@ -106,6 +107,7 @@ for (const failAt of ['extract', 'search', 'analyze']) {
     assert.equal(typeof result.jsonBody.error, 'string')
     assert.ok(!result.jsonBody.error.includes('Fallo simulado interno'))
     assert.equal(f.errors.length, 1)
+    assert.deepEqual(plain(f.errors[0]), ['verify_failed', { operation: failAt, code: 'INTERNAL_ERROR' }])
     assert.equal(f.calls.at(-1).name, failAt)
   })
 }
@@ -120,5 +122,16 @@ for (const text of [42, true, [], {}]) {
     })
     assert.equal(f.calls.length, 0)
     assert.equal(f.errors.length, 0)
+  })
+}
+
+for (const length of [10, 11, 49999, 50000, 50001]) {
+  test('limite de entrada ' + length, async () => {
+    const f = fixture()
+    const result = await f.run({ text: '  ' + 'x'.repeat(length) + '  ' })
+    assert.equal(result.status, length > 50000 ? 400 : 200)
+    assert.equal(f.calls.length, length > 50000 ? 0 : 3)
+    assert.equal(f.errors.length, 0)
+    if (length > 50000) assert.deepEqual(plain(result.jsonBody), { error: 'El texto a verificar supera el máximo de 50000 caracteres.' })
   })
 }

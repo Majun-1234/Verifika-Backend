@@ -1,3 +1,4 @@
+const { fetchJson, ProviderError, TAVILY_TIMEOUT_MS } = require('./providerHttp')
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 
 /**
@@ -5,13 +6,13 @@ const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
  * Devuelve resultados ya con el contenido extraído, listos para pasarle
  * al modelo como contexto (evita depender del "grounding" pago de Gemini).
  */
-async function searchSources(claim) {
+async function searchSources(claim, signal) {
   const apiKey = process.env.TAVILY_API_KEY
   if (!apiKey) {
-    throw new Error('Falta configurar TAVILY_API_KEY')
+    throw new ProviderError('CONFIGURATION')
   }
 
-  const response = await fetch(TAVILY_ENDPOINT, {
+  const data = await fetchJson(TAVILY_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -21,14 +22,7 @@ async function searchSources(claim) {
       max_results: 5,
       include_answer: false,
     }),
-  })
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '')
-    throw new Error(`Tavily respondió ${response.status}: ${errorText}`)
-  }
-
-  const data = await response.json()
+  }, TAVILY_TIMEOUT_MS, signal)
 
   return (data.results ?? []).map((r) => ({
     title: r.title,

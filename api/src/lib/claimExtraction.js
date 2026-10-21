@@ -1,3 +1,4 @@
+const { fetchJson, ProviderError, GEMINI_TIMEOUT_MS } = require('./providerHttp')
 const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
 
@@ -33,13 +34,13 @@ Tareas:
  * Paso previo a la búsqueda (US04): evita que afirmaciones puntuales dentro
  * de un post largo se diluyan en la búsqueda por usar el texto completo.
  */
-async function extractClaim(text) {
+async function extractClaim(text, signal) {
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
-    throw new Error('Falta configurar GEMINI_API_KEY')
+    throw new ProviderError('CONFIGURATION')
   }
 
-  const response = await fetch(GEMINI_ENDPOINT, {
+  const data = await fetchJson(GEMINI_ENDPOINT, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -53,14 +54,7 @@ async function extractClaim(text) {
         temperature: 0.1,
       },
     }),
-  })
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '')
-    throw new Error(`Gemini (extracción) respondió ${response.status}: ${errorText}`)
-  }
-
-  const data = await response.json()
+  }, GEMINI_TIMEOUT_MS, signal)
   const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text
   if (!rawText) {
     throw new Error('Gemini no devolvió una afirmación extraíble')

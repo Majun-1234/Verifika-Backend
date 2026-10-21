@@ -1,3 +1,4 @@
+const { createDeadline, safeErrorCode, OPERATION_TIMEOUT_MS } = require('../lib/providerHttp')
 const { app } = require('@azure/functions')
 const { extractClaim } = require('../lib/claimExtraction')
 const { searchSources } = require('../lib/tavily')
@@ -52,24 +53,36 @@ app.http('verify', {
       }
     }
 
+    if (text.length > 50_000) {
+      return { status: 400, jsonBody: { error: 'El texto a verificar supera el máximo de 50000 caracteres.' } }
+    }
+
+    const deadline = createDeadline(OPERATION_TIMEOUT_MS)
+    let operation = 'extract'
     try {
       // 1) Identificar la afirmación puntual a verificar (US04) — evita que se
       //    diluya en posts largos con mucho contexto alrededor de un solo dato.
-      const { claim, isLikelySatire } = await extractClaim(text)
+      const { claim, isLikelySatire } = await extractClaim(text, deadline.signal)
 
       // 2) Buscar fuentes sobre esa afirmación específica, no sobre el post entero.
-      const sources = await searchSources(claim)
+      operation = 'search'
+      deadline.signal.throwIfAborted()
+      const sources = await searchSources(claim, deadline.signal)
 
       // 3) Analizar con el texto completo como contexto + la señal de sátira.
-      const analysis = await analyzeClaim(claim, text, sources, isLikelySatire)
+      operation = 'analyze'
+      deadline.signal.throwIfAborted()
+      const analysis = await analyzeClaim(claim, text, sources, isLikelySatire, deadline.signal)
 
       return { status: 200, jsonBody: buildResponsePayload(sources, analysis) }
     } catch (err) {
-      context.error('Error en /verify:', err)
+      context.error('verify_failed', { operation, code: safeErrorCode(err) })
       return {
         status: 502,
         jsonBody: { error: 'No se pudo completar la verificación. Intenta de nuevo en unos segundos.' },
       }
+    } finally {
+      deadline.dispose()
     }
   },
 })

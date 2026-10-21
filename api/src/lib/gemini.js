@@ -1,3 +1,4 @@
+const { fetchJson, ProviderError, GEMINI_TIMEOUT_MS } = require('./providerHttp')
 const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
 
@@ -73,13 +74,13 @@ Instrucciones:
  * originalText: el post completo, como contexto adicional para el modelo.
  * isLikelySatire: señal del paso de extracción, para calibrar el veredicto.
  */
-async function analyzeClaim(claim, originalText, sources, isLikelySatire) {
+async function analyzeClaim(claim, originalText, sources, isLikelySatire, signal) {
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
-    throw new Error('Falta configurar GEMINI_API_KEY')
+    throw new ProviderError('CONFIGURATION')
   }
 
-  const response = await fetch(GEMINI_ENDPOINT, {
+  const data = await fetchJson(GEMINI_ENDPOINT, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -93,14 +94,7 @@ async function analyzeClaim(claim, originalText, sources, isLikelySatire) {
         temperature: 0.2,
       },
     }),
-  })
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '')
-    throw new Error(`Gemini respondió ${response.status}: ${errorText}`)
-  }
-
-  const data = await response.json()
+  }, GEMINI_TIMEOUT_MS, signal)
   const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text
   if (!rawText) {
     throw new Error('Gemini no devolvió contenido analizable')
