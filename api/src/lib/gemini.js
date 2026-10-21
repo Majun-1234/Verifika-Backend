@@ -1,0 +1,102 @@
+const { parseGeminiResponse, validateAnalysis } = require('./responseValidation')
+const { fetchJson, ProviderError, GEMINI_TIMEOUT_MS } = require('./providerHttp')
+const GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
+
+const RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    verdict: {
+      type: 'STRING',
+      enum: ['trust', 'caution', 'alert', 'neutral'],
+      description:
+        'trust=probablemente confiable, caution=cuestionable, alert=probablemente falsa, neutral=no hay evidencia suficiente',
+    },
+    confidence: {
+      type: 'INTEGER',
+      description: 'Nivel de confianza del análisis, de 0 a 100.',
+    },
+    explanation: {
+      type: 'STRING',
+      description: 'Una o dos frases simples explicando el veredicto a alguien sin contexto técnico.',
+    },
+    evidence: {
+      type: 'STRING',
+      description: 'Párrafo breve citando qué encontraron las fuentes y cómo se relaciona con la afirmación.',
+    },
+    sourceStances: {
+      type: 'ARRAY',
+      description: 'Para cada fuente recibida, cómo se relaciona con la afirmación.',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          url: { type: 'STRING' },
+          stance: { type: 'STRING', enum: ['supports', 'contradicts', 'context'] },
+        },
+        required: ['url', 'stance'],
+      },
+    },
+  },
+  required: ['verdict', 'confidence', 'explanation', 'evidence', 'sourceStances'],
+}
+
+function buildPrompt(claim, originalText, sources, isLikelySatire) {
+  const sourcesBlock = sources
+    .map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.url}\nContenido: ${s.content?.slice(0, 800)}`)
+    .join('\n\n')
+
+  const satireNote = isLikelySatire
+    ? `\nNOTA: este texto fue preclasificado como probable humor/sátira (tono absurdo, no busca pasar por información real). Si al revisar las fuentes confirmas que efectivamente es una broma o exageración evidente y no una afirmación seria, usa el veredicto "caution" (no "alert"), y dilo explícitamente en la explicación — algo como "esto es contenido humorístico, no una noticia real" — para que el usuario entienda que no es un intento de engañar, aunque igual conviene aclararlo si se comparte fuera de contexto.\n`
+    : ''
+
+  return `Eres un verificador de datos imparcial. Evalúa la siguiente afirmación usando ÚNICAMENTE la evidencia de las fuentes entregadas abajo. No inventes información que no esté en ellas.
+
+TEXTO ORIGINAL DE LA PUBLICACIÓN:
+"${originalText}"
+
+AFIRMACIÓN ESPECÍFICA A VERIFICAR:
+"${claim}"
+${satireNote}
+FUENTES ENCONTRADAS (sobre la afirmación específica):
+${sourcesBlock || '(no se encontraron fuentes relacionadas)'}
+
+Instrucciones:
+- Si las fuentes respaldan la afirmación con claridad, usa "trust".
+- Si hay evidencia mixta, contexto faltante, o la afirmación exagera algo real, usa "caution".
+- Si las fuentes contradicen la afirmación o señalan manipulación, usa "alert".
+- Si no hay fuentes suficientes para concluir, usa "neutral" y confidence bajo.
+- Sé conservador: ante la duda, no afirmes algo como falso sin evidencia clara.
+- Responde en español, en tono simple y directo, sin tecnicismos.`
+}
+
+/**
+ * Analiza una afirmación contra las fuentes recolectadas (US04, US08, US09).
+ * claim: frase específica extraída para buscar (más precisa que el texto crudo).
+ * originalText: el post completo, como contexto adicional para el modelo.
+ * isLikelySatire: señal del paso de extracción, para calibrar el veredicto.
+ */
+async function analyzeClaim(claim, originalText, sources, isLikelySatire, signal) {
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) {
+    throw new ProviderError('CONFIGURATION')
+  }
+
+  const data = await fetchJson(GEMINI_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: buildPrompt(claim, originalText, sources, isLikelySatire) }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        temperature: 0.2,
+      },
+    }),
+  }, GEMINI_TIMEOUT_MS, signal)
+  return validateAnalysis(parseGeminiResponse(data))
+}
+
+module.exports = { analyzeClaim }
