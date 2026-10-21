@@ -1,0 +1,78 @@
+# Solo CI. Azure Repos valida PR mediante politicas de rama, no con pr:.
+trigger:
+  batch: true
+  branches:
+    include:
+      - main
+      - feature/*
+      - fix/*
+  paths:
+    include:
+      - api/**
+      - tests/**
+      - scripts/**
+      - azure-pipelines.yml
+
+pool:
+  vmImage: ubuntu-24.04
+
+jobs:
+  - job: Validate
+    displayName: Validar backend sin despliegue
+    timeoutInMinutes: 15
+    steps:
+      - checkout: self
+        persistCredentials: false
+
+      - task: NodeTool@0
+        displayName: Usar Node.js 24.16.0
+        inputs:
+          versionSpec: '24.16.0'
+          checkLatest: false
+
+      - bash: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+        displayName: Instalar dependencias desde lockfile
+        workingDirectory: $(Build.SourcesDirectory)/api
+
+      - bash: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+          done < <(find api/src -type f -name '*.js' -print0)
+          node --check scripts/ci-tests.cjs
+        displayName: Comprobar sintaxis
+        workingDirectory: $(Build.SourcesDirectory)
+
+      - bash: |
+          set -euo pipefail
+          mkdir -p artifacts/ci
+          node --test --experimental-test-coverage \
+            --test-coverage-include='api/src/**' \
+            --test-reporter=junit --test-reporter-destination=artifacts/ci/junit.xml \
+            --test-reporter=lcov --test-reporter-destination=artifacts/ci/coverage.lcov \
+            scripts/ci-tests.cjs
+        displayName: Ejecutar pruebas y generar reportes nativos
+        workingDirectory: $(Build.SourcesDirectory)
+
+      - task: PublishTestResults@2
+        displayName: Publicar resultados JUnit
+        condition: succeededOrFailed()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: artifacts/ci/junit.xml
+          searchFolder: $(Build.SourcesDirectory)
+          testRunTitle: Backend Node.js 24
+          failTaskOnFailedTests: true
+          failTaskOnFailureToPublishResults: true
+          failTaskOnMissingResultsFile: true
+
+      # Diagnostico de cobertura, no paquete productivo ni umbral de calidad.
+      - task: PublishPipelineArtifact@1
+        displayName: Conservar reportes de diagnostico
+        condition: succeededOrFailed()
+        inputs:
+          targetPath: $(Build.SourcesDirectory)/artifacts/ci
+          artifact: backend-ci-reports
+          publishLocation: pipeline
