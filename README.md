@@ -233,3 +233,15 @@ Antes de ejecutar se requiere autorizacion adicional para crear una definicion v
 Tras autorizar una primera ejecucion, comprobar seleccion de rama/commit, version de Node, 106 casos visibles en Tests, fallo del job ante pruebas fallidas y artefacto diagnostico. La posterior politica de validacion de PR requiere permisos de administracion de politicas y autorizacion separada. No se creo PR borrador.
 
 Referencias: [Node.js 24 test runner](https://nodejs.org/docs/latest-v24.x/api/test.html), [PublishTestResults@2](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/publish-test-results-v2?view=azure-pipelines), [Azure Repos y triggers](https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/azure-repos-git?view=azure-devops), [PublishCodeCoverageResults@2](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/publish-code-coverage-results-v2?view=azure-pipelines).
+
+## Fase 5.3: CI de main y validacion futura de PR
+
+El trigger automatico queda limitado a main, conservando batch y los filtros api/**, tests/**, scripts/** y azure-pipelines.yml. Las tareas de instalacion, sintaxis, pruebas, JUnit y reportes diagnosticos no cambian. No se agrega pr: porque Azure Repos Git utiliza politicas de Build Validation.
+
+Los pushes futuros a feature/* y fix/* no ejecutaran este CI por trigger YAML. Sigue disponible la ejecucion manual seleccionando rama y commit. Hasta activar una politica, las PR no tienen validacion automatica obligatoria garantizada. Tras activarla, una validacion del merge propuesto y el CI posterior al merge cumplen funciones distintas y son intencionales.
+
+Primera ejecucion verificada: pipeline ID 4, build 17 / 20261021.1, commit 8657a8b7885837711e3aa79f3c86b2c8d9d83daa: https://dev.azure.com/mpereza16/Taller%20ING%20software/_build/results?buildId=17 . No contiene despliegues.
+
+Propuesta pendiente de autorizacion: Build Validation sobre main, pipeline Verifika Backend CI (ID 4), Automatic, Required, expiracion inmediata cuando cambie main y sin filtros de rutas para validar todas las PR. El proyecto es pequeno y la suite rapida; validar todas las PR evita omitir cambios de configuracion o rutas nuevas. Los filtros del trigger CI posterior al merge se conservan. Recomendada activacion antes de completar esta PR, tras verificar que la politica puede ejecutar el YAML de la rama/merge propuesto; si hay una limitacion de arranque por no existir aun YAML en main, documentarla antes de decidir otra secuencia. No se configuraron politicas ni auto-complete ni se realizo merge.
+
+Limitaciones de auditoria: el conector disponible no expone politicas de rama ni Azure Resource Manager. No se infiere ausencia de politicas ni se certifica el estado de la Function App mediante esta fase. La validacion y reportes de cobertura siguen teniendo las limitaciones descritas en Fase 5.1.
