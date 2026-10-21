@@ -4,7 +4,7 @@ Backend de Verifika para recibir texto, extraer una afirmación verificable, bus
 
 ## Estado de esta incorporación
 
-La extracción conservó el código original. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecen intactos. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
+La extracción conservó el código original. La Fase 4.3 agrega limites, cancelacion de proveedores y registros seguros; consultar su seccion al final. En Fase 4.1 se corrigió únicamente la validación del tipo de `text` en `verify.js`; los demás archivos originales y las dependencias permanecen intactos. Esta rama no incorpora pipelines ni infraestructura y no acredita un despliegue, una prueba de extremo a extremo ni el funcionamiento de las APIs externas. El historial original permanece en el repositorio frontend; esta incorporación registra una copia trazable, no una fusión de ambos historiales.
 
 ## Tecnologías y estructura
 
@@ -42,7 +42,7 @@ El `.gitignore` excluye `local.settings.json`, archivos `.env` y variantes, clav
 Desde la raíz del repositorio:
 
 ```sh
-node --test tests/verify.test.cjs
+node --test tests/*.test.cjs
 ```
 
 Se utiliza `node:test`, incluido en Node.js; no se agregan dependencias. La suite evalúa el código real de `verify.js` dentro de un contexto aislado con módulos simulados y sin acceso a proveedores. Comprueba registro, entradas inválidas, mínimo de diez caracteres, transformación de fuentes, estructura de respuesta y errores 502. Cuatro casos comprueban que números, booleanos, arreglos y objetos reciben 400 con el mensaje de error existente, sin invocar proveedores.
@@ -73,7 +73,7 @@ Las respuestas satisfactorias y errores de proveedores se validaron con simulaci
 
 El ZIP de Fase 4 y la huella original de `api/` documentados más abajo son referencias históricas: no representan el código corregido. El paquete debe regenerarse y validarse antes de cualquier uso posterior.
 
-## Hallazgos pendientes
+## Hallazgos registrados antes de Fase 4.3 (historicos)
 
 1. La función declara acceso anónimo y no implementa límites de frecuencia ni límite máximo de texto. Los controles efectivos de Azure no están verificados.
 2. Las llamadas externas no tienen timeout explícito ni validación local completa de la respuesta del modelo. Los cuerpos de errores de proveedores pueden llegar a los logs.
@@ -97,7 +97,7 @@ Los ajustes del host aparecen en el ejemplo local. Los módulos consumen las dos
 
 La función registra `POST /api/verify`, considerando el prefijo HTTP predeterminado de Azure Functions. El frontend utiliza `VITE_API_BASE_URL` para construir la URL; esta variable pertenece al cliente.
 
-La solicitud utiliza `Content-Type: application/json` y un objeto con la propiedad `text` de tipo texto. El código exige al menos diez caracteres después de eliminar espacios de los extremos.
+La solicitud utiliza `Content-Type: application/json` y un objeto con la propiedad `text` de tipo texto. El codigo exige entre 10 y 50000 unidades UTF-16 (String.length), despues de trim(). El exceso devuelve 400 con un campo error textual y no invoca proveedores.
 
 La respuesta satisfactoria contiene `verdict`, `confidence`, `explanation`, `evidence` y `sources`. Cada fuente contiene `name`, `domain`, `url` y `stance`. Los veredictos previstos son `trust`, `caution`, `alert` y `neutral`.
 
@@ -123,3 +123,43 @@ En Fase 4 se generó e inspeccionó localmente `artifacts/verifika-api-phase4.zi
 [Consultar el commit fuente](https://dev.azure.com/mpereza16/Taller%20ING%20software/_git/IngSoftware-Frontend/commit/00778ed61283337ccda456003ca0530750afd0fe).
 
 La incorporación no elimina `api/` del frontend, no modifica su historial y no integra esta rama en `main`.
+
+## Fase 4.3: seguridad y resiliencia
+
+### Recuperacion local y alcance
+
+Clonacion limpia desde Azure DevOps en C:\Users\matia\Verifika-Backend-Fase43-20261020, rama feature/backend-extraction, base 096c30c4d5ad13e9a006170a67976b74d901ef80. HEAD exacto, git fsck --full sin errores, once archivos versionados presentes y directorio limpio antes de editar. No se uso ni modifico la carpeta temporal incompleta. Se comprobaron exclusiones de node_modules, .env, .env.local, local.settings.json y ZIP; el ejemplo permanece versionado.
+
+### Comportamiento y presupuestos
+
+- Minimo 10 y maximo 50000 unidades UTF-16 despues de trim(), sin coercion de tipos ni truncamiento. Este maximo ofrece margen para publicaciones y articulos extensos y limita el contenido reenviado a proveedores. No deriva de metricas de uso ni equivale a un numero fijo de tokens. Debe contrastarse con casos reales antes de desplegar.
+- Gemini: 30000 ms por llamada; Tavily: 15000 ms. Presupuesto compartido: 60000 ms desde el inicio del flujo de proveedores, despues de leer y validar JSON. Son limites iniciales de espera, no tiempos observados ni SLA.
+- providerHttp.js usa AbortController y AbortSignal.any; fetch recibe la senal combinada y la lectura JSON queda dentro del plazo. Se liberan temporizadores en finally. No hay Promise.race, reintentos ni dependencias nuevas.
+- Cancelar fetch no garantiza que el proveedor detenga trabajo ya recibido o revierta su facturacion. El plazo no limita la lectura inicial del cuerpo HTTP ni interrumpe procesamiento sincronico del event loop. Falta un limite de bytes del cuerpo en la entrada de infraestructura.
+- Los errores y timeouts conservan HTTP 502 y el mensaje generico existente. La respuesta 200 y los prompts/modelos/opciones de proveedores se conservan.
+- Logs: solo verify_failed, operacion fija (extract/search/analyze) y categoria permitida (TIMEOUT, HTTP_ERROR, INVALID_RESPONSE, NETWORK_ERROR, CONFIGURATION o INTERNAL_ERROR). Nunca se pasa el objeto Error, stack, URL, encabezados, texto del usuario ni cuerpo de proveedor al logger. Los cuerpos HTTP de error no se leen; se cancela su stream. La captura automatica de telemetria de Azure requiere revision independiente.
+
+### Validacion realizada
+
+Node.js 24.16.0. Suite inicial: 16/16. Suite final: 38/38, sin pruebas omitidas, con reloj manual y fetch simulado sin acceso a la red ni al entorno real. Incluye limites 9/10/11 y 49999/50000/50001, normalizacion, tipos, JSON invalido, timeout durante headers y cuerpo para los tres modulos, plazo total, limpieza de timers, no lectura de errores HTTP, errores sensibles y contrato 200 con los modulos reales. Una primera ejecucion ampliada tuvo 36/37 por sincronizacion insuficiente de la prueba del plazo total; corregida la espera del harness, la suite completa pasa.
+
+npm.cmd --prefix api ci --no-audit --no-fund instalo las tres dependencias bloqueadas. El lanzador npm.ps1 fue bloqueado por la politica local; no se cambio esa politica. Sintaxis de los cinco modulos productivos correcta; package.json y package-lock.json sin cambios.
+
+Core Tools 4.13.0 / runtime 4.1051.300.26316 inicio el worker y registro verify POST en localhost:7083/api/verify. Proceso con entorno permitido limitado, sin claves ni conexiones de produccion y telemetria de Core Tools desactivada; detenido al terminar. El almacenamiento reporto Unhealthy por AzureWebJobsStorage sin configurar. No se hicieron solicitudes HTTP en esta fase, pruebas productivas ni despliegues. Las nueve pruebas HTTP anteriores son antecedentes de Fase 4.1.
+
+### Proteccion futura contra abuso (no implementada)
+
+El usuario verifico manualmente Linux Flex Consumption, Node.js 24, acceso publico anonimo y CORS *. Estos datos no se consultaron mediante ARM en esta fase. Reducir CORS no autentica clientes externos al navegador.
+
+| Alternativa | Alcance y limitaciones | Coste y operacion |
+| --- | --- | --- |
+| Cuotas de proveedores | Limite agregado compartido por instancias; verificar si es limite efectivo o solo alerta. Puede bloquear a todos los usuarios al agotarse. No identifica abusadores. | Primer control a revisar; disponibilidad y costes segun proveedor/plan. |
+| Gateway Azure con limites y autenticacion | Afecta tambien clientes no navegador si se impide acceso directo a la Function. Limitar por usuario validado y usar IP como control secundario; NAT puede agrupar usuarios legitimos. Contadores dependen de gateway/region, no asumir exactitud global. | Recurso, coste segun SKU/trafico, politicas y monitoreo adicionales. |
+| Contador distribuido con almacen compartido | Coordinacion entre instancias y cuotas por identidad mediante operaciones atomicas; definir conducta ante indisponibilidad. IP sola es insuficiente y puede bloquear redes compartidas. | Almacen, latencia, coste, disponibilidad y codigo adicionales. No usar memoria local como limite global. |
+| OAuth/OIDC en extension | Cliente publico con flujo adecuado y PKCE cuando corresponda; validar emisor, audiencia y expiracion del access token en servidor. No incluir un secreto compartido en la extension. Autenticacion no sustituye cuotas. | Registro de identidad, cambios futuros de frontend/backend, consentimiento y posibles costes de identidad. |
+
+Recomendacion: revisar primero cuotas y alertas de proveedores; luego disenar identidad de usuario para la extension y gateway con limites por identidad y restriccion del acceso directo. Evaluar SKU/coste antes de elegir APIM; sus limites distribuidos no son un tope financiero exacto. No se implementa autenticacion, rate limiting, CORS, red ni recursos nuevos en esta fase.
+
+Referencias: https://learn.microsoft.com/en-us/azure/api-management/api-management-sample-flexible-throttling ; https://learn.microsoft.com/en-us/azure/api-management/rate-limit-policy ; https://developer.chrome.com/docs/extensions/reference/api/identity ; https://nodejs.org/api/globals.html#class-abortcontroller
+
+Pendientes: almacenamiento local saludable, pruebas de extremo a extremo autorizadas, medir latencias reales y validar limites con contenido representativo, esquema de respuesta del modelo, controles de abuso y telemetria de plataforma, y recuperacion del paquete desplegado. Esta fase no habilita pipelines, no integra main, no modifica frontend ni despliega Azure.
