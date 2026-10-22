@@ -1,7 +1,7 @@
 # Empaquetado local del backend
 
 Esta herramienta genera y verifica un artefacto local; no publica, configura ni despliega Azure.
-El YAML de CI permanece sin cambios. La fuente es el HEAD local: antes de construir,
+La integración de CI se describe en Fase 6.2.2D al final. La fuente es el HEAD local: antes de construir,
 comprobar la rama y el commit. Se rechazan cambios locales dentro de api/.
 Los archivos de la aplicación se obtienen como blobs de Git para evitar conversiones CRLF
 y archivos locales no versionados. Los cambios de scripts/documentación sin commit se
@@ -137,3 +137,40 @@ El resultado de las dos construcciones finales y sus manifiestos se conserva loc
 en artifacts/packages/ y se informa en la entrega; no se versionan artefactos generados.
 
 El npm.cmd del PATH informa 12.2.0, pero el empaquetador selecciona primero el CLI incluido junto a process.execPath (11.13.0 en esta maquina). El manifiesto registra la version realmente ejecutada.
+
+## Fase 6.2.2D: empaquetado incorporado al CI
+
+Esta sección sustituye la propuesta de integración futura de arriba. El YAML tiene dos
+etapas: Validate ejecuta las 106 pruebas originales y las 30 del empaquetador en tres
+suites JUnit; Package depende del éxito completo de Validate. Ambas usan Ubuntu 24.04
+y UseNode@1 con version 24.16.0 y checkLatest false. No cambian los casos de prueba ni
+las dependencias de la aplicación.
+
+Validate comprueba sintaxis de api/src, scripts y tests. Mantiene JUnit, LCOV y el artefacto
+backend-ci-reports. LCOV incorpora api/src y scripts/packaging, excluyendo sus tests;
+sigue siendo diagnóstico, sin umbral y con la limitación de atribución de módulos en vm.
+La ejecución fallida de pruebas conserva su código de salida; publicar reportes no la
+convierte en exitosa.
+
+Package utiliza scripts/ci-package.cjs: exige checkout limpio y HEAD igual a
+Build.SourceVersion. En PR este valor es el commit de integración propuesto por Azure,
+no el HEAD de la rama origen. El manifiesto registra ese commit real. Se construye,
+verifica y carga el paquete extraído sin handler ni proveedores, y se prepara una carpeta
+backend-deployment con exactamente verifika-backend.zip y manifest.json. Staging,
+extracción, caché y metadatos auxiliares no se copian a esa carpeta.
+
+La tarea de publicación exige simultáneamente succeeded(), Build.SourceBranch igual a
+refs/heads/main y Build.Reason diferente de PullRequest. En las PR se ejecuta Package,
+pero la publicación de backend-deployment queda omitida. Los reportes diagnósticos sí
+se publican. No hay conexiones de servicio, tareas de despliegue ni acceso a Azure.
+La publicación efectiva desde main no puede verificarse en esta PR sin autorizar su merge;
+debe comprobarse posteriormente, sin confundir publicación de artefacto con despliegue.
+
+Para reproducir el adaptador localmente: utilizar un checkout limpio, definir EXPECTED_COMMIT
+con git rev-parse HEAD y DEPLOYMENT_OUTPUT_ROOT con una carpeta absoluta existente y vacía;
+ejecutar node scripts/ci-package.cjs. Para repetir, usar otra carpeta de salida. El adaptador
+rechaza discrepancias de commit antes de instalar dependencias. No iniciar builds manuales
+para sustituir la validación automática de esta PR.
+
+Referencia de la tarea:
+https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/use-node-v1?view=azure-pipelines
