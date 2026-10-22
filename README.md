@@ -245,3 +245,9 @@ Primera ejecucion verificada: pipeline ID 4, build 17 / 20261021.1, commit 8657a
 Propuesta pendiente de autorizacion: Build Validation sobre main, pipeline Verifika Backend CI (ID 4), Automatic, Required, expiracion inmediata cuando cambie main y sin filtros de rutas para validar todas las PR. El proyecto es pequeno y la suite rapida; validar todas las PR evita omitir cambios de configuracion o rutas nuevas. Los filtros del trigger CI posterior al merge se conservan. Recomendada activacion antes de completar esta PR, tras verificar que la politica puede ejecutar el YAML de la rama/merge propuesto; si hay una limitacion de arranque por no existir aun YAML en main, documentarla antes de decidir otra secuencia. No se configuraron politicas ni auto-complete ni se realizo merge.
 
 Limitaciones de auditoria: el conector disponible no expone politicas de rama ni Azure Resource Manager. No se infiere ausencia de politicas ni se certifica el estado de la Function App mediante esta fase. La validacion y reportes de cobertura siguen teniendo las limitaciones descritas en Fase 5.1.
+
+## Empaquetado local (Fase 6.2.2B)
+
+Los comandos, formato del manifiesto, validaciones y limitaciones están en
+[docs/backend-packaging.md](docs/backend-packaging.md). Se genera un ZIP local verificable
+con host.json en la raíz, sin modificar CI, publicar la rama ni desplegar.
