@@ -1,4 +1,4 @@
-﻿# Empaquetado local del backend
+# Empaquetado local del backend
 
 Esta herramienta genera y verifica un artefacto local; no publica, configura ni despliega Azure.
 El YAML de CI permanece sin cambios. La fuente es el HEAD local: antes de construir,
@@ -128,10 +128,12 @@ Referencias:
 
 ## Comprobaciones locales de esta implementación
 
-En Windows, Node.js 24.16.0 y npm 12.2.0: 106 pruebas originales y 30 pruebas
+En Windows, Node.js 24.16.0 y npm 11.13.0 (incluido junto a Node): 106 pruebas originales y 30 pruebas
 específicas del empaquetado aprobadas. El ZIP inicial tiene 125 archivos y 904865 bytes.
 Un lector independiente System.IO.Compression de .NET leyó sus 125 entradas y confirmó
 los tamaños y SHA-256 contra el manifiesto. Se comprobó carga real de módulos desde
 staging y extracción, sin handler ni proveedores. El host de Core Tools no se arrancó.
 El resultado de las dos construcciones finales y sus manifiestos se conserva localmente
 en artifacts/packages/ y se informa en la entrega; no se versionan artefactos generados.
+
+El npm.cmd del PATH informa 12.2.0, pero el empaquetador selecciona primero el CLI incluido junto a process.execPath (11.13.0 en esta maquina). El manifiesto registra la version realmente ejecutada.
