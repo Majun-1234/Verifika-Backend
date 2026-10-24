@@ -17,7 +17,19 @@ function extractDomain(url) {
  * en la misma forma que espera ResultPanel en el frontend.
  */
 function buildResponsePayload(sources, analysis) {
-  const stanceByUrl = new Map((analysis.sourceStances ?? []).map((s) => [s.url, s.stance]))
+  const suppliedUrls = new Set(sources.map((source) => source.url))
+  const stanceByUrl = new Map()
+  // Coincidencia exacta: no inventar equivalencias ni aceptar URLs ajenas.
+  // Toda referencia repetida queda como contexto, independientemente del orden.
+  for (const reference of analysis.sourceStances ?? []) {
+    if (!suppliedUrls.has(reference.url)) continue
+    if (stanceByUrl.has(reference.url)) {
+      stanceByUrl.set(reference.url, 'context')
+    } else {
+      stanceByUrl.set(reference.url,
+        ['supports', 'contradicts', 'context'].includes(reference.stance) ? reference.stance : 'context')
+    }
+  }
 
   return {
     verdict: analysis.verdict,
