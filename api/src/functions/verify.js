@@ -69,6 +69,19 @@ app.http('verify', {
       deadline.signal.throwIfAborted()
       const sources = await searchSources(claim, deadline.signal)
 
+      // Comprobar el mismo fragmento que recibe Gemini; no mide calidad ni veracidad.
+      const hasUsableContent = sources.some((source) =>
+        typeof source.content === 'string' && source.content.slice(0, 800).trim().length > 0)
+      if (!hasUsableContent) {
+        return { status: 200, jsonBody: buildResponsePayload(sources, {
+          verdict: 'neutral',
+          confidence: 0, // Ausencia de evidencia; no es una probabilidad calibrada.
+          explanation: 'No hay evidencia suficiente para evaluar esta afirmación.',
+          evidence: 'La búsqueda no proporcionó fuentes con contenido textual utilizable. No se puede concluir si la afirmación es verdadera o falsa.',
+          sourceStances: [],
+        }) }
+      }
+
       // 3) Analizar con el texto completo como contexto + la señal de sátira.
       operation = 'analyze'
       deadline.signal.throwIfAborted()
