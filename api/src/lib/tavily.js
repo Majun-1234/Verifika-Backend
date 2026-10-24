@@ -15,9 +15,8 @@ async function searchSources(claim, signal) {
 
   const data = await fetchJson(TAVILY_ENDPOINT, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
-      api_key: apiKey,
       query: claim,
       search_depth: 'advanced',
       max_results: 5,

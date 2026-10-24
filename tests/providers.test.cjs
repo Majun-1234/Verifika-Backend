@@ -5,7 +5,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 // Cada modulo real se carga sin red, sin entorno del proceso y con reloj manual.
-function fixture(fetchImpl) {
+function fixture(fetchImpl, env = { GEMINI_API_KEY: 'FAKE_KEY', TAVILY_API_KEY: 'FAKE_KEY' }) {
   let now = 0
   let id = 0
   let registration
@@ -19,7 +19,7 @@ function fixture(fetchImpl) {
     const module = { exports: {} }
     const sandbox = {
       module, exports: module.exports, URL, AbortController, AbortSignal, SyntaxError,
-      process: { env: { GEMINI_API_KEY: 'FAKE_KEY', TAVILY_API_KEY: 'FAKE_KEY' } },
+      process: { env },
       setTimeout: (fn, ms) => { const key = ++id; timers.set(key, { at: now + ms, fn }); return key },
       clearTimeout: (key) => timers.delete(key),
       fetch: async (url, options) => { requests.push({ url, options }); return fetchImpl(url, options, requests.length) },
@@ -227,4 +227,29 @@ test('esquema invalido con contenido sensible no llega al log ni respuesta', asy
   const result = await f.run()
   assert.equal(result.status, 502)
   for (const marker of ['SECRET_PRIVATE_RESPONSE', 'CANARY', 'private.invalid']) assert.equal(JSON.stringify([result, f.errors]).includes(marker), false)
+})
+
+
+test('Tavily: Bearer sin clave en JSON y parametros conservados', async () => {
+  const f = fixture(async () => ({ ok: true, json: async () => ({ results: [] }) }))
+  await f.load('lib/tavily.js').searchSources('claim')
+  assert.equal(f.requests.length, 1)
+  const { url, options } = f.requests[0]
+  assert.equal(url, 'https://api.tavily.com/search')
+  assert.equal(options.method, 'POST')
+  assert.equal(options.headers.Authorization, 'Bearer FAKE_KEY')
+  assert.equal(options.headers['Content-Type'], 'application/json')
+  assert.deepEqual(JSON.parse(options.body), {
+    query: 'claim', search_depth: 'advanced', max_results: 5, include_answer: false,
+  })
+  assert.equal(options.body.includes('FAKE_KEY'), false)
+  assert.equal(Object.hasOwn(JSON.parse(options.body), 'api_key'), false)
+})
+
+test('Tavily: clave ausente genera CONFIGURATION sin solicitudes', async () => {
+  const f = fixture(async () => assert.fail('No debe llamar al proveedor'), {})
+  await assert.rejects(f.load('lib/tavily.js').searchSources('claim'),
+    (error) => error.code === 'CONFIGURATION' && error.message === 'CONFIGURATION')
+  assert.equal(f.requests.length, 0)
+  assert.equal(f.timers.size, 0)
 })
