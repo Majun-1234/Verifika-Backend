@@ -135,3 +135,31 @@ for (const length of [10, 11, 49999, 50000, 50001]) {
     if (length > 50000) assert.deepEqual(plain(result.jsonBody), { error: 'El texto a verificar supera el máximo de 50000 caracteres.' })
   })
 }
+
+
+for (const [name, references, expected] of [
+  ['validas', [['a', 'supports'], ['b', 'contradicts']], ['supports', 'contradicts']],
+  ['ausentes', [], ['context', 'context']],
+  ['desconocida', [['unknown', 'supports']], ['context', 'context']],
+  ['mezcla valida y desconocida', [['a', 'contradicts'], ['unknown', 'supports']], ['contradicts', 'context']],
+  ['duplicada identica', [['a', 'supports'], ['a', 'supports']], ['context', 'context']],
+  ['duplicada contradictoria', [['a', 'supports'], ['a', 'contradicts'], ['b', 'supports']], ['context', 'supports']],
+  ['duplicada invertida', [['a', 'contradicts'], ['a', 'supports']], ['context', 'context']],
+  ['triplicada', [['a', 'supports'], ['a', 'contradicts'], ['a', 'supports']], ['context', 'context']],
+  ['URL similar no equivalente', [['similar', 'supports']], ['context', 'context']],
+]) {
+  test('referencias: ' + name, async () => {
+    const f = fixture()
+    const urls = { a: f.sources[0].url, b: f.sources[1].url, unknown: 'https://unknown.example/source', similar: f.sources[0].url + '/' }
+    f.analysis.sourceStances = references.map(([key, stance]) => ({ url: urls[key], stance }))
+    const result = plain(await f.run({ text: 'Texto sintetico de prueba' }))
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.jsonBody.sources.map(s => s.stance), expected)
+    assert.deepEqual(result.jsonBody.sources.map(s => s.url), f.sources.map(s => s.url))
+    for (const field of ['verdict', 'confidence', 'explanation', 'evidence']) {
+      assert.equal(result.jsonBody[field], f.analysis[field])
+    }
+    assert.equal(f.errors.length, 0)
+    assert.deepEqual(f.calls.map(c => c.name), ['extract', 'search', 'analyze'])
+  })
+}

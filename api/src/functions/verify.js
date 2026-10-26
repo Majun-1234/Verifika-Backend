@@ -17,7 +17,19 @@ function extractDomain(url) {
  * en la misma forma que espera ResultPanel en el frontend.
  */
 function buildResponsePayload(sources, analysis) {
-  const stanceByUrl = new Map((analysis.sourceStances ?? []).map((s) => [s.url, s.stance]))
+  const suppliedUrls = new Set(sources.map((source) => source.url))
+  const stanceByUrl = new Map()
+  // Coincidencia exacta: no inventar equivalencias ni aceptar URLs ajenas.
+  // Toda referencia repetida queda como contexto, independientemente del orden.
+  for (const reference of analysis.sourceStances ?? []) {
+    if (!suppliedUrls.has(reference.url)) continue
+    if (stanceByUrl.has(reference.url)) {
+      stanceByUrl.set(reference.url, 'context')
+    } else {
+      stanceByUrl.set(reference.url,
+        ['supports', 'contradicts', 'context'].includes(reference.stance) ? reference.stance : 'context')
+    }
+  }
 
   return {
     verdict: analysis.verdict,
@@ -68,6 +80,19 @@ app.http('verify', {
       operation = 'search'
       deadline.signal.throwIfAborted()
       const sources = await searchSources(claim, deadline.signal)
+
+      // Comprobar el mismo fragmento que recibe Gemini; no mide calidad ni veracidad.
+      const hasUsableContent = sources.some((source) =>
+        typeof source.content === 'string' && source.content.slice(0, 800).trim().length > 0)
+      if (!hasUsableContent) {
+        return { status: 200, jsonBody: buildResponsePayload(sources, {
+          verdict: 'neutral',
+          confidence: 0, // Ausencia de evidencia; no es una probabilidad calibrada.
+          explanation: 'No hay evidencia suficiente para evaluar esta afirmación.',
+          evidence: 'La búsqueda no proporcionó fuentes con contenido textual utilizable. No se puede concluir si la afirmación es verdadera o falsa.',
+          sourceStances: [],
+        }) }
+      }
 
       // 3) Analizar con el texto completo como contexto + la señal de sátira.
       operation = 'analyze'
