@@ -1,5 +1,12 @@
-const { parseGeminiResponse, validateAnalysis } = require('./responseValidation')
-const { fetchJson, ProviderError, GEMINI_TIMEOUT_MS } = require('./providerHttp')
+const {
+  parseGeminiResponse,
+  validateAnalysis,
+} = require('./responseValidation')
+const {
+  fetchJson,
+  ProviderError,
+  GEMINI_TIMEOUT_MS,
+} = require('./providerHttp')
 const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
 
@@ -18,31 +25,46 @@ const RESPONSE_SCHEMA = {
     },
     explanation: {
       type: 'STRING',
-      description: 'Una o dos frases simples explicando el veredicto a alguien sin contexto técnico.',
+      description:
+        'Una o dos frases simples explicando el veredicto a alguien sin contexto técnico.',
     },
     evidence: {
       type: 'STRING',
-      description: 'Párrafo breve citando qué encontraron las fuentes y cómo se relaciona con la afirmación.',
+      description:
+        'Párrafo breve citando qué encontraron las fuentes y cómo se relaciona con la afirmación.',
     },
     sourceStances: {
       type: 'ARRAY',
-      description: 'Para cada fuente recibida, cómo se relaciona con la afirmación.',
+      description:
+        'Para cada fuente recibida, cómo se relaciona con la afirmación.',
       items: {
         type: 'OBJECT',
         properties: {
           url: { type: 'STRING' },
-          stance: { type: 'STRING', enum: ['supports', 'contradicts', 'context'] },
+          stance: {
+            type: 'STRING',
+            enum: ['supports', 'contradicts', 'context'],
+          },
         },
         required: ['url', 'stance'],
       },
     },
   },
-  required: ['verdict', 'confidence', 'explanation', 'evidence', 'sourceStances'],
+  required: [
+    'verdict',
+    'confidence',
+    'explanation',
+    'evidence',
+    'sourceStances',
+  ],
 }
 
 function buildPrompt(claim, originalText, sources, isLikelySatire) {
   const sourcesBlock = sources
-    .map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.url}\nContenido: ${s.content?.slice(0, 800)}`)
+    .map(
+      (s, i) =>
+        `[${i + 1}] ${s.title}\nURL: ${s.url}\nContenido: ${s.content?.slice(0, 800)}`
+    )
     .join('\n\n')
 
   const satireNote = isLikelySatire
@@ -75,27 +97,47 @@ Instrucciones:
  * originalText: el post completo, como contexto adicional para el modelo.
  * isLikelySatire: señal del paso de extracción, para calibrar el veredicto.
  */
-async function analyzeClaim(claim, originalText, sources, isLikelySatire, signal) {
+async function analyzeClaim(
+  claim,
+  originalText,
+  sources,
+  isLikelySatire,
+  signal
+) {
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
     throw new ProviderError('CONFIGURATION')
   }
 
-  const data = await fetchJson(GEMINI_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: buildPrompt(claim, originalText, sources, isLikelySatire) }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA,
-        temperature: 0.2,
+  const data = await fetchJson(
+    GEMINI_ENDPOINT,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
-    }),
-  }, GEMINI_TIMEOUT_MS, signal)
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: buildPrompt(claim, originalText, sources, isLikelySatire),
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: RESPONSE_SCHEMA,
+          temperature: 0.2,
+        },
+      }),
+    },
+    GEMINI_TIMEOUT_MS,
+    signal
+  )
   return validateAnalysis(parseGeminiResponse(data))
 }
 

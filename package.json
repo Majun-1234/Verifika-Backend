@@ -1,0 +1,21 @@
+{
+  "name": "verifika-backend-development",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
+  "scripts": {
+    "lint": "oxlint --deny-warnings api/src scripts tests",
+    "format:check": "prettier --check \"api/src/**/*.{js,cjs}\" \"scripts/**/*.{js,cjs}\" \"tests/**/*.{js,cjs}\"",
+    "quality": "npm run lint && npm run format:check",
+    "test": "node --test scripts/ci-tests.cjs",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "husky": "9.1.7",
+    "oxlint": "1.89.0",
+    "prettier": "3.9.10"
+  }
+}

@@ -251,3 +251,44 @@ Limitaciones de auditoria: el conector disponible no expone politicas de rama ni
 Los comandos, formato del manifiesto, validaciones y limitaciones están en
 [docs/backend-packaging.md](docs/backend-packaging.md). Se genera un ZIP local verificable
 con host.json en la raíz, sin modificar CI, publicar la rama ni desplegar.
+
+## Herramientas de calidad de código
+
+El `package.json` y el `package-lock.json` de la raíz son exclusivos de desarrollo.
+No usan workspaces ni sustituyen `api/package.json` o su lockfile productivo.
+Se fijan Husky 9.1.7, Oxlint 1.89.0 y Prettier 3.9.10, con Node.js 24.
+
+Desde la raíz, instalar reproduciblemente y activar Husky de forma explícita:
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run prepare
+```
+
+`prepare` ejecuta Husky y configura `core.hooksPath=.husky/_` en este clon.
+En Windows requiere Git for Windows y Node.js/npm accesibles desde el entorno de Git.
+`.husky/_` es generado e ignorado; solo se versiona el hook fuente.
+
+- `npm run lint`: Oxlint sobre `api/src`, `scripts` y `tests`; las advertencias hacen fallar la comprobación.
+- `npm run format:check`: Prettier en modo comprobación para `.js` y `.cjs` de esas rutas.
+- `npm run quality`: lint seguido de formato; se detiene si lint falla.
+- `npm test`: suite existente de backend y empaquetado, con proveedores simulados.
+
+El hook `.husky/pre-commit` ejecuta `npm run quality` y bloquea el commit si falla.
+No corrige archivos ni hace staging: comprueba el árbol de trabajo completo de las
+rutas indicadas, no solamente los archivos preparados. Las correcciones se revisan
+por separado; no se ejecutan `--fix` ni `--write` desde el hook.
+
+Las extensiones actuales son `.js` en `api/src` y `.cjs` en `scripts` y `tests`.
+Se excluyen dependencias, artefactos, temporales y configuraciones sensibles.
+
+En CI, `Validate` instala desde el lockfile raíz con
+`npm ci --include=dev --ignore-scripts --no-audit --no-fund` y `HUSKY=0`,
+y ejecuta `npm run quality` antes de las validaciones existentes. No instala hooks.
+El trigger de `main` incluye los manifiestos raíz, las configuraciones de calidad
+y `.husky/**`. Se conservan las comprobaciones de sintaxis, pruebas y reportes.
+
+La etapa `Package` permanece sin cambios. El empaquetador sigue leyendo únicamente
+`api/` desde Git, usando su propio lockfile y sus restricciones de instalación
+y plataforma. Las herramientas de desarrollo de la raíz no forman parte del paquete.
+La construcción del ZIP es una operación separada: su `npm ci` puede descargar dependencias.

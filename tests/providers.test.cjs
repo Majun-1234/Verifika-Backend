@@ -5,7 +5,10 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 // Cada modulo real se carga sin red, sin entorno del proceso y con reloj manual.
-function fixture(fetchImpl, env = { GEMINI_API_KEY: 'FAKE_KEY', TAVILY_API_KEY: 'FAKE_KEY' }) {
+function fixture(
+  fetchImpl,
+  env = { GEMINI_API_KEY: 'FAKE_KEY', TAVILY_API_KEY: 'FAKE_KEY' }
+) {
   let now = 0
   let id = 0
   let registration
@@ -18,67 +21,175 @@ function fixture(fetchImpl, env = { GEMINI_API_KEY: 'FAKE_KEY', TAVILY_API_KEY: 
     if (cache.has(file)) return cache.get(file)
     const module = { exports: {} }
     const sandbox = {
-      module, exports: module.exports, URL, AbortController, AbortSignal, SyntaxError,
+      module,
+      exports: module.exports,
+      URL,
+      AbortController,
+      AbortSignal,
+      SyntaxError,
       process: { env },
-      setTimeout: (fn, ms) => { const key = ++id; timers.set(key, { at: now + ms, fn }); return key },
+      setTimeout: (fn, ms) => {
+        const key = ++id
+        timers.set(key, { at: now + ms, fn })
+        return key
+      },
       clearTimeout: (key) => timers.delete(key),
-      fetch: async (url, options) => { requests.push({ url, options }); return fetchImpl(url, options, requests.length) },
+      fetch: async (url, options) => {
+        requests.push({ url, options })
+        return fetchImpl(url, options, requests.length)
+      },
       require: (name) => {
-        if (name === '@azure/functions') return { app: { http: (_, options) => { registration = options } } }
+        if (name === '@azure/functions')
+          return {
+            app: {
+              http: (_, options) => {
+                registration = options
+              },
+            },
+          }
         if (!name.startsWith('.')) throw new Error('Forbidden dependency')
-        return load(path.relative(path.resolve(__dirname, '../api/src'), path.resolve(path.dirname(file), name + '.js')))
+        return load(
+          path.relative(
+            path.resolve(__dirname, '../api/src'),
+            path.resolve(path.dirname(file), name + '.js')
+          )
+        )
       },
     }
-    vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: file })
+    vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, {
+      filename: file,
+    })
     cache.set(file, module.exports)
     return module.exports
   }
   return {
-    load, requests, errors, timers,
+    load,
+    requests,
+    errors,
+    timers,
     tick(ms) {
       now += ms
-      for (const [key, timer] of [...timers]) if (timer.at <= now) { timers.delete(key); timer.fn() }
+      // oxlint-disable-next-line unicorn/no-useless-spread -- Conserva la instantanea: los callbacks pueden modificar el Map durante la iteracion.
+      for (const [key, timer] of [...timers])
+        if (timer.at <= now) {
+          timers.delete(key)
+          timer.fn()
+        }
     },
-    run() { load('functions/verify.js'); return registration.handler({ json: async () => ({ text: 'USER_PRIVATE_TEXT' }) }, { error: (...args) => errors.push(args) }) },
+    run() {
+      load('functions/verify.js')
+      return registration.handler(
+        { json: async () => ({ text: 'USER_PRIVATE_TEXT' }) },
+        { error: (...args) => errors.push(args) }
+      )
+    },
   }
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve))
-const pending = (signal) => new Promise((_, reject) => {
-  signal.throwIfAborted()
-  signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-})
+const pending = (signal) =>
+  new Promise((_, reject) => {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', () => reject(signal.reason), {
+      once: true,
+    })
+  })
 const providers = [
-  ['claimExtraction.js', 'extractClaim', ['USER_PRIVATE_TEXT'], 30000, { candidates: [{ content: { parts: [{ text: '{"claim":"claim","isLikelySatire":false}' }] } }] }],
-  ['gemini.js', 'analyzeClaim', ['claim', 'USER_PRIVATE_TEXT', [], false], 30000, { candidates: [{ content: { parts: [{ text: '{"verdict":"neutral","confidence":0,"explanation":"e","evidence":"e","sourceStances":[]}' }] } }] }],
-  ['tavily.js', 'searchSources', ['claim'], 15000, { results: [{ title: 'source', url: 'https://example.org', content: 'e' }] }],
+  [
+    'claimExtraction.js',
+    'extractClaim',
+    ['USER_PRIVATE_TEXT'],
+    30000,
+    {
+      candidates: [
+        {
+          content: {
+            parts: [{ text: '{"claim":"claim","isLikelySatire":false}' }],
+          },
+        },
+      ],
+    },
+  ],
+  [
+    'gemini.js',
+    'analyzeClaim',
+    ['claim', 'USER_PRIVATE_TEXT', [], false],
+    30000,
+    {
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: '{"verdict":"neutral","confidence":0,"explanation":"e","evidence":"e","sourceStances":[]}',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ],
+  [
+    'tavily.js',
+    'searchSources',
+    ['claim'],
+    15000,
+    {
+      results: [{ title: 'source', url: 'https://example.org', content: 'e' }],
+    },
+  ],
 ]
 for (const [file, method, args, budget, data] of providers) {
-  test(method + ': respuesta satisfactoria simulada y temporizador liberado', async () => {
-    const f = fixture(async () => ({ ok: true, json: async () => data }))
-    const result = await f.load('lib/' + file)[method](...args)
-    assert.ok(result)
-    assert.equal(f.requests.length, 1)
-    assert.ok(f.requests[0].options.signal instanceof AbortSignal)
-    assert.equal(f.timers.size, 0)
-  })
-  for (const stage of ['headers', 'body']) {
-    test(method + ': timeout durante ' + stage + ' cancela la solicitud', async () => {
-      const f = fixture(async (_, { signal }) => stage === 'headers' ? pending(signal) : { ok: true, json: () => pending(signal) })
-      const promise = f.load('lib/' + file)[method](...args)
-      const check = assert.rejects(promise, (e) => e.code === 'TIMEOUT' && !e.message.includes('PRIVATE'))
-      await flush()
-      f.tick(budget - 1)
-      assert.equal(f.requests[0].options.signal.aborted, false)
-      f.tick(1)
-      await check
-      assert.equal(f.requests[0].options.signal.aborted, true)
+  test(
+    method + ': respuesta satisfactoria simulada y temporizador liberado',
+    async () => {
+      const f = fixture(async () => ({ ok: true, json: async () => data }))
+      const result = await f.load('lib/' + file)[method](...args)
+      assert.ok(result)
+      assert.equal(f.requests.length, 1)
+      assert.ok(f.requests[0].options.signal instanceof AbortSignal)
       assert.equal(f.timers.size, 0)
-    })
+    }
+  )
+  for (const stage of ['headers', 'body']) {
+    test(
+      method + ': timeout durante ' + stage + ' cancela la solicitud',
+      async () => {
+        const f = fixture(async (_, { signal }) =>
+          stage === 'headers'
+            ? pending(signal)
+            : { ok: true, json: () => pending(signal) }
+        )
+        const promise = f.load('lib/' + file)[method](...args)
+        const check = assert.rejects(
+          promise,
+          (e) => e.code === 'TIMEOUT' && !e.message.includes('PRIVATE')
+        )
+        await flush()
+        f.tick(budget - 1)
+        assert.equal(f.requests[0].options.signal.aborted, false)
+        f.tick(1)
+        await check
+        assert.equal(f.requests[0].options.signal.aborted, true)
+        assert.equal(f.timers.size, 0)
+      }
+    )
   }
   test(method + ': error HTTP no lee el cuerpo sensible', async () => {
     let cancelled = false
-    const f = fixture(async () => ({ ok: false, status: 429, text: () => assert.fail('No leer cuerpo'), body: { cancel: async () => { cancelled = true } } }))
-    await assert.rejects(f.load('lib/' + file)[method](...args), (e) => e.code === 'HTTP_ERROR' && e.message === 'HTTP_ERROR')
+    const f = fixture(async () => ({
+      ok: false,
+      status: 429,
+      text: () => assert.fail('No leer cuerpo'),
+      body: {
+        cancel: async () => {
+          cancelled = true
+        },
+      },
+    }))
+    await assert.rejects(
+      f.load('lib/' + file)[method](...args),
+      (e) => e.code === 'HTTP_ERROR' && e.message === 'HTTP_ERROR'
+    )
     assert.equal(cancelled, true)
     assert.equal(f.timers.size, 0)
   })
@@ -86,8 +197,22 @@ for (const [file, method, args, budget, data] of providers) {
 test('presupuesto total cancela el analisis y conserva HTTP 502 sin filtrar datos', async () => {
   let thirdStarted
   const f = fixture(async (_, { signal }, count) => {
-    if (count === 1) return { ok: true, json: async () => { f.tick(29000); return providers[0][4] } }
-    if (count === 2) return { ok: true, json: async () => { f.tick(14000); return providers[2][4] } }
+    if (count === 1)
+      return {
+        ok: true,
+        json: async () => {
+          f.tick(29000)
+          return providers[0][4]
+        },
+      }
+    if (count === 2)
+      return {
+        ok: true,
+        json: async () => {
+          f.tick(14000)
+          return providers[2][4]
+        },
+      }
     thirdStarted = signal
     return pending(signal)
   })
@@ -99,7 +224,9 @@ test('presupuesto total cancela el analisis y conserva HTTP 502 sin filtrar dato
   f.tick(1)
   const result = await promise
   assert.equal(result.status, 502)
-  assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [['verify_failed', { operation: 'analyze', code: 'TIMEOUT' }]])
+  assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [
+    ['verify_failed', { operation: 'analyze', code: 'TIMEOUT' }],
+  ])
   assert.equal(f.timers.size, 0)
   assert.equal(f.requests.length, 3)
 })
@@ -108,15 +235,24 @@ for (const kind of ['network', 'json', 'model']) {
     const secret = 'PRIVATE_TEXT FAKE_KEY https://private.invalid/?token=SECRET'
     const f = fixture(async () => {
       if (kind === 'network') throw new Error(secret)
-      return { ok: true, json: async () => {
-        if (kind === 'json') throw new SyntaxError(secret)
-        return { candidates: [{ content: { parts: [{ text: secret }] } }] }
-      } }
+      return {
+        ok: true,
+        json: async () => {
+          if (kind === 'json') throw new SyntaxError(secret)
+          return { candidates: [{ content: { parts: [{ text: secret }] } }] }
+        },
+      }
     })
     const result = await f.run()
     assert.equal(result.status, 502)
     const output = JSON.stringify([result, f.errors])
-    for (const marker of ['PRIVATE_TEXT', 'FAKE_KEY', 'SECRET', 'private.invalid']) assert.equal(output.includes(marker), false)
+    for (const marker of [
+      'PRIVATE_TEXT',
+      'FAKE_KEY',
+      'SECRET',
+      'private.invalid',
+    ])
+      assert.equal(output.includes(marker), false)
     assert.equal(f.errors.length, 1)
     assert.equal(f.timers.size, 0)
   })
@@ -130,8 +266,18 @@ test('flujo completo con modulos reales y fetch simulado conserva contrato 200',
   const result = await f.run()
   assert.equal(result.status, 200)
   assert.deepEqual(JSON.parse(JSON.stringify(result.jsonBody)), {
-    verdict: 'neutral', confidence: 0, explanation: 'e', evidence: 'e',
-    sources: [{ name: 'source', domain: 'example.org', url: 'https://example.org', stance: 'context' }],
+    verdict: 'neutral',
+    confidence: 0,
+    explanation: 'e',
+    evidence: 'e',
+    sources: [
+      {
+        name: 'source',
+        domain: 'example.org',
+        url: 'https://example.org',
+        stance: 'context',
+      },
+    ],
   })
   assert.equal(f.requests.length, 3)
   assert.equal(f.errors.length, 0)
@@ -139,31 +285,83 @@ test('flujo completo con modulos reales y fetch simulado conserva contrato 200',
 })
 
 // Esquemas: modulos reales, claves ficticias y fetch aislado por fixture.
-const wrapGemini = (value) => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] })
-const validAnalysis = { verdict: 'neutral', confidence: 0, explanation: '', evidence: '', sourceStances: [] }
+const wrapGemini = (value) => ({
+  candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }],
+})
+const validAnalysis = {
+  verdict: 'neutral',
+  confidence: 0,
+  explanation: '',
+  evidence: '',
+  sourceStances: [],
+}
 const invalidAnalyses = [
-  ['vacio', {}], ['null', null], ['array', []],
-  ...Object.keys(validAnalysis).map((key) => ['sin ' + key, Object.fromEntries(Object.entries(validAnalysis).filter(([k]) => k !== key))]),
-  ...['0', null, true, -1, 101].map((confidence) => ['confidence ' + String(confidence), { ...validAnalysis, confidence }]),
-  ...['explanation', 'evidence'].flatMap((key) => [null, [], {}, 42].map((value) => [key + ' ' + JSON.stringify(value), { ...validAnalysis, [key]: value }])),
+  ['vacio', {}],
+  ['null', null],
+  ['array', []],
+  ...Object.keys(validAnalysis).map((key) => [
+    'sin ' + key,
+    Object.fromEntries(
+      Object.entries(validAnalysis).filter(([k]) => k !== key)
+    ),
+  ]),
+  ...['0', null, true, -1, 101].map((confidence) => [
+    'confidence ' + String(confidence),
+    { ...validAnalysis, confidence },
+  ]),
+  ...['explanation', 'evidence'].flatMap((key) =>
+    [null, [], {}, 42].map((value) => [
+      key + ' ' + JSON.stringify(value),
+      { ...validAnalysis, [key]: value },
+    ])
+  ),
   ['verdict desconocido', { ...validAnalysis, verdict: 'unknown' }],
   ['stances objeto', { ...validAnalysis, sourceStances: {} }],
   ['stance nula', { ...validAnalysis, sourceStances: [null] }],
-  ['stance desconocida', { ...validAnalysis, sourceStances: [{ url: 'https://example.org', stance: 'unknown' }] }],
-  ['stance sin url', { ...validAnalysis, sourceStances: [{ stance: 'context' }] }],
-  ['stance sin tipo', { ...validAnalysis, sourceStances: [{ url: 'https://example.org' }] }],
+  [
+    'stance desconocida',
+    {
+      ...validAnalysis,
+      sourceStances: [{ url: 'https://example.org', stance: 'unknown' }],
+    },
+  ],
+  [
+    'stance sin url',
+    { ...validAnalysis, sourceStances: [{ stance: 'context' }] },
+  ],
+  [
+    'stance sin tipo',
+    { ...validAnalysis, sourceStances: [{ url: 'https://example.org' }] },
+  ],
 ]
 const invalidExtractions = [
-  ['vacio', {}], ['null', null], ['array', []],
-  ['sin claim', { isLikelySatire: false }], ['sin satire', { claim: 'claim' }],
-  ...[null, [], {}, 42].map((claim) => ['claim ' + JSON.stringify(claim), { claim, isLikelySatire: false }]),
+  ['vacio', {}],
+  ['null', null],
+  ['array', []],
+  ['sin claim', { isLikelySatire: false }],
+  ['sin satire', { claim: 'claim' }],
+  ...[null, [], {}, 42].map((claim) => [
+    'claim ' + JSON.stringify(claim),
+    { claim, isLikelySatire: false },
+  ]),
   ['satire texto', { claim: 'claim', isLikelySatire: 'false' }],
 ]
 const validSource = { title: 'Fuente', url: 'https://example.org', content: '' }
 const invalidSearches = [
-  ['vacio', {}], ['null', null], ['array', []], ['results null', { results: null }], ['results objeto', { results: {} }],
-  ...[null, {}, { url: 'https://example.org' }, { title: 'Fuente' }, { ...validSource, title: [] },
-    { ...validSource, url: {} }, { ...validSource, content: 42 }].map((value, i) => ['fuente ' + i, { results: [validSource, value] }]),
+  ['vacio', {}],
+  ['null', null],
+  ['array', []],
+  ['results null', { results: null }],
+  ['results objeto', { results: {} }],
+  ...[
+    null,
+    {},
+    { url: 'https://example.org' },
+    { title: 'Fuente' },
+    { ...validSource, title: [] },
+    { ...validSource, url: {} },
+    { ...validSource, content: 42 },
+  ].map((value, i) => ['fuente ' + i, { results: [validSource, value] }]),
 ]
 for (const [operation, number, cases, wrap] of [
   ['extract', 1, invalidExtractions, wrapGemini],
@@ -172,66 +370,155 @@ for (const [operation, number, cases, wrap] of [
 ]) {
   for (const [name, value] of cases) {
     test('esquema ' + operation + ': ' + name + ' => 502 seguro', async () => {
-      const f = fixture(async (_, options, count) => ({ ok: true, json: async () => count === number ? wrap(value) : providers[[0, 2, 1][count - 1]][4] }))
+      const f = fixture(async (_, options, count) => ({
+        ok: true,
+        json: async () =>
+          count === number ? wrap(value) : providers[[0, 2, 1][count - 1]][4],
+      }))
       const result = await f.run()
       assert.equal(result.status, 502)
-      assert.equal(result.jsonBody.error, 'No se pudo completar la verificación. Intenta de nuevo en unos segundos.')
-      assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [['verify_failed', { operation, code: 'INVALID_RESPONSE' }]])
+      assert.equal(
+        result.jsonBody.error,
+        'No se pudo completar la verificación. Intenta de nuevo en unos segundos.'
+      )
+      assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [
+        ['verify_failed', { operation, code: 'INVALID_RESPONSE' }],
+      ])
       assert.equal(f.requests.length, number)
       assert.equal(f.timers.size, 0)
     })
   }
 }
-for (const envelope of [null, {}, { candidates: {} }, { candidates: [] }, { candidates: [null] },
-  { candidates: [{ content: { parts: {} } }] }, { candidates: [{ content: { parts: [] } }] },
+for (const envelope of [
+  null,
+  {},
+  { candidates: {} },
+  { candidates: [] },
+  { candidates: [null] },
+  { candidates: [{ content: { parts: {} } }] },
+  { candidates: [{ content: { parts: [] } }] },
   { candidates: [{ content: { parts: [{ text: {} }] } }] },
-  { candidates: [{ content: { parts: [{ text: 'SECRET_PRIVATE_RESPONSE invalid JSON' }] } }] }]) {
+  {
+    candidates: [
+      {
+        content: { parts: [{ text: 'SECRET_PRIVATE_RESPONSE invalid JSON' }] },
+      },
+    ],
+  },
+]) {
   test('envoltura Gemini invalida ' + JSON.stringify(envelope), async () => {
     const f = fixture(async () => ({ ok: true, json: async () => envelope }))
     const result = await f.run()
     assert.equal(result.status, 502)
     assert.equal(f.errors[0][1].code, 'INVALID_RESPONSE')
-    assert.equal(JSON.stringify([result, f.errors]).includes('SECRET_PRIVATE_RESPONSE'), false)
+    assert.equal(
+      JSON.stringify([result, f.errors]).includes('SECRET_PRIVATE_RESPONSE'),
+      false
+    )
   })
 }
 for (const confidence of [NaN, Infinity, -Infinity]) {
   test('confidence no finita rechazada sin coercion: ' + confidence, () => {
     // JSON no representa NaN/Infinity: comprobar el validador directamente.
     const { validateAnalysis } = require('../api/src/lib/responseValidation')
-    assert.throws(() => validateAnalysis({ ...validAnalysis, confidence }), (error) => error.code === 'INVALID_RESPONSE')
+    assert.throws(
+      () => validateAnalysis({ ...validAnalysis, confidence }),
+      (error) => error.code === 'INVALID_RESPONSE'
+    )
   })
 }
 for (const confidence of [0, 100, 45.5]) {
-  test('analisis valido confidence ' + confidence + ' con evidencia textual', async () => {
-    const f = fixture(async (_, options, count) => ({ ok: true, json: async () => count === 1 ? wrapGemini({ claim: '', isLikelySatire: false }) : count === 2 ? { results: [{ ...validSource, content: 'Evidencia simulada' }] } : wrapGemini({ ...validAnalysis, confidence }) }))
-    const result = await f.run()
-    assert.equal(result.status, 200)
-    assert.deepEqual(JSON.parse(JSON.stringify(result.jsonBody)), { verdict: 'neutral', confidence, explanation: '', evidence: '', sources: [{ name: 'Fuente', domain: 'example.org', url: 'https://example.org', stance: 'context' }] })
-    assert.equal(f.errors.length, 0)
-  })
+  test(
+    'analisis valido confidence ' + confidence + ' con evidencia textual',
+    async () => {
+      const f = fixture(async (_, options, count) => ({
+        ok: true,
+        json: async () =>
+          count === 1
+            ? wrapGemini({ claim: '', isLikelySatire: false })
+            : count === 2
+              ? { results: [{ ...validSource, content: 'Evidencia simulada' }] }
+              : wrapGemini({ ...validAnalysis, confidence }),
+      }))
+      const result = await f.run()
+      assert.equal(result.status, 200)
+      assert.deepEqual(JSON.parse(JSON.stringify(result.jsonBody)), {
+        verdict: 'neutral',
+        confidence,
+        explanation: '',
+        evidence: '',
+        sources: [
+          {
+            name: 'Fuente',
+            domain: 'example.org',
+            url: 'https://example.org',
+            stance: 'context',
+          },
+        ],
+      })
+      assert.equal(f.errors.length, 0)
+    }
+  )
 }
 for (const stance of ['supports', 'contradicts', 'context']) {
   test('stance valido ' + stance + ' y contenido opcional', async () => {
-    const results = [{ title: '', url: '', content: null }, { title: 'Fuente', url: 'https://example.org' }, { title: 'Otra', url: 'https://example.net', content: 'Evidencia simulada' }]
-    const analysis = { ...validAnalysis, sourceStances: results.map(({ url }) => ({ url, stance })) }
-    const f = fixture(async (_, options, count) => ({ ok: true, json: async () => count === 1 ? providers[0][4] : count === 2 ? { results } : wrapGemini(analysis) }))
+    const results = [
+      { title: '', url: '', content: null },
+      { title: 'Fuente', url: 'https://example.org' },
+      {
+        title: 'Otra',
+        url: 'https://example.net',
+        content: 'Evidencia simulada',
+      },
+    ]
+    const analysis = {
+      ...validAnalysis,
+      sourceStances: results.map(({ url }) => ({ url, stance })),
+    }
+    const f = fixture(async (_, options, count) => ({
+      ok: true,
+      json: async () =>
+        count === 1
+          ? providers[0][4]
+          : count === 2
+            ? { results }
+            : wrapGemini(analysis),
+    }))
     const result = await f.run()
     assert.equal(result.status, 200)
     assert.equal(result.jsonBody.sources.length, 3)
-    assert.ok(result.jsonBody.sources.every((source) => source.stance === stance && ['name', 'domain', 'url', 'stance'].every((key) => typeof source[key] === 'string')))
+    assert.ok(
+      result.jsonBody.sources.every(
+        (source) =>
+          source.stance === stance &&
+          ['name', 'domain', 'url', 'stance'].every(
+            (key) => typeof source[key] === 'string'
+          )
+      )
+    )
   })
 }
 test('esquema invalido con contenido sensible no llega al log ni respuesta', async () => {
-  const privateValue = 'SECRET_PRIVATE_RESPONSE token=CANARY https://private.invalid'
-  const f = fixture(async (_, options, count) => ({ ok: true, json: async () => count === 3 ? wrapGemini({ ...validAnalysis, explanation: { privateValue } }) : providers[[0, 2, 1][count - 1]][4] }))
+  const privateValue =
+    'SECRET_PRIVATE_RESPONSE token=CANARY https://private.invalid'
+  const f = fixture(async (_, options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 3
+        ? wrapGemini({ ...validAnalysis, explanation: { privateValue } })
+        : providers[[0, 2, 1][count - 1]][4],
+  }))
   const result = await f.run()
   assert.equal(result.status, 502)
-  for (const marker of ['SECRET_PRIVATE_RESPONSE', 'CANARY', 'private.invalid']) assert.equal(JSON.stringify([result, f.errors]).includes(marker), false)
+  for (const marker of ['SECRET_PRIVATE_RESPONSE', 'CANARY', 'private.invalid'])
+    assert.equal(JSON.stringify([result, f.errors]).includes(marker), false)
 })
 
-
 test('Tavily: Bearer sin clave en JSON y parametros conservados', async () => {
-  const f = fixture(async () => ({ ok: true, json: async () => ({ results: [] }) }))
+  const f = fixture(async () => ({
+    ok: true,
+    json: async () => ({ results: [] }),
+  }))
   await f.load('lib/tavily.js').searchSources('claim')
   assert.equal(f.requests.length, 1)
   const { url, options } = f.requests[0]
@@ -240,7 +527,10 @@ test('Tavily: Bearer sin clave en JSON y parametros conservados', async () => {
   assert.equal(options.headers.Authorization, 'Bearer FAKE_KEY')
   assert.equal(options.headers['Content-Type'], 'application/json')
   assert.deepEqual(JSON.parse(options.body), {
-    query: 'claim', search_depth: 'advanced', max_results: 5, include_answer: false,
+    query: 'claim',
+    search_depth: 'advanced',
+    max_results: 5,
+    include_answer: false,
   })
   assert.equal(options.body.includes('FAKE_KEY'), false)
   assert.equal(Object.hasOwn(JSON.parse(options.body), 'api_key'), false)
@@ -248,12 +538,14 @@ test('Tavily: Bearer sin clave en JSON y parametros conservados', async () => {
 
 test('Tavily: clave ausente genera CONFIGURATION sin solicitudes', async () => {
   const f = fixture(async () => assert.fail('No debe llamar al proveedor'), {})
-  await assert.rejects(f.load('lib/tavily.js').searchSources('claim'),
-    (error) => error.code === 'CONFIGURATION' && error.message === 'CONFIGURATION')
+  await assert.rejects(
+    f.load('lib/tavily.js').searchSources('claim'),
+    (error) =>
+      error.code === 'CONFIGURATION' && error.message === 'CONFIGURATION'
+  )
   assert.equal(f.requests.length, 0)
   assert.equal(f.timers.size, 0)
 })
-
 
 for (const [name, results] of [
   ['cero fuentes', []],
@@ -261,31 +553,74 @@ for (const [name, results] of [
   ['contenido null', [{ ...validSource, content: null }]],
   ['contenido vacio', [validSource]],
   ['solo espacios', [{ ...validSource, content: ' \t\n ' }]],
-  ['fragmento enviado vacio', [{ ...validSource, content: ' '.repeat(800) + 'Texto fuera del fragmento' }]],
+  [
+    'fragmento enviado vacio',
+    [
+      {
+        ...validSource,
+        content: ' '.repeat(800) + 'Texto fuera del fragmento',
+      },
+    ],
+  ],
 ]) {
-  test('sin evidencia: ' + name + ' conserva 200 neutral y omite analisis', async () => {
-    const f = fixture(async (_, options, count) => {
-      assert.ok(count <= 2, 'No debe invocar el analisis final')
-      return { ok: true, json: async () => count === 1 ? providers[0][4] : { results } }
-    })
-    const result = await f.run()
-    assert.equal(result.status, 200)
-    const body = JSON.parse(JSON.stringify(result.jsonBody))
-    assert.deepEqual(Object.keys(body).sort(), ['confidence', 'evidence', 'explanation', 'sources', 'verdict'])
-    assert.equal(body.verdict, 'neutral')
-    assert.equal(body.confidence, 0)
-    assert.ok(body.explanation.includes('evidencia suficiente'))
-    assert.ok(body.evidence.length > 0)
-    assert.deepEqual(body.sources, results.map(s => ({ name: s.title, domain: 'example.org', url: s.url, stance: 'context' })))
-    assert.equal(f.requests.length, 2)
-    assert.equal(f.errors.length, 0)
-    assert.equal(f.timers.size, 0)
-  })
+  test(
+    'sin evidencia: ' + name + ' conserva 200 neutral y omite analisis',
+    async () => {
+      const f = fixture(async (_, options, count) => {
+        assert.ok(count <= 2, 'No debe invocar el analisis final')
+        return {
+          ok: true,
+          json: async () => (count === 1 ? providers[0][4] : { results }),
+        }
+      })
+      const result = await f.run()
+      assert.equal(result.status, 200)
+      const body = JSON.parse(JSON.stringify(result.jsonBody))
+      assert.deepEqual(Object.keys(body).sort(), [
+        'confidence',
+        'evidence',
+        'explanation',
+        'sources',
+        'verdict',
+      ])
+      assert.equal(body.verdict, 'neutral')
+      assert.equal(body.confidence, 0)
+      assert.ok(body.explanation.includes('evidencia suficiente'))
+      assert.ok(body.evidence.length > 0)
+      assert.deepEqual(
+        body.sources,
+        results.map((s) => ({
+          name: s.title,
+          domain: 'example.org',
+          url: s.url,
+          stance: 'context',
+        }))
+      )
+      assert.equal(f.requests.length, 2)
+      assert.equal(f.errors.length, 0)
+      assert.equal(f.timers.size, 0)
+    }
+  )
 }
 
 test('una fuente con texto mantiene analisis sin imponer un veredicto confiable', async () => {
-  const results = [{ ...validSource, content: null }, { ...validSource, url: 'https://example.net', content: ' Texto utilizable ' }]
-  const f = fixture(async (_, options, count) => ({ ok: true, json: async () => count === 1 ? providers[0][4] : count === 2 ? { results } : wrapGemini({ ...validAnalysis, verdict: 'alert', confidence: 60 }) }))
+  const results = [
+    { ...validSource, content: null },
+    {
+      ...validSource,
+      url: 'https://example.net',
+      content: ' Texto utilizable ',
+    },
+  ]
+  const f = fixture(async (_, options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? providers[0][4]
+        : count === 2
+          ? { results }
+          : wrapGemini({ ...validAnalysis, verdict: 'alert', confidence: 60 }),
+  }))
   const result = await f.run()
   assert.equal(result.status, 200)
   assert.equal(result.jsonBody.verdict, 'alert')
@@ -294,13 +629,17 @@ test('una fuente con texto mantiene analisis sin imponer un veredicto confiable'
 })
 
 test('error HTTP real de Tavily no se transforma en neutral', async () => {
-  const f = fixture(async (_, options, count) => count === 1
-    ? { ok: true, json: async () => providers[0][4] }
-    : { ok: false, status: 429, body: { cancel: async () => {} } })
+  const f = fixture(async (_, options, count) =>
+    count === 1
+      ? { ok: true, json: async () => providers[0][4] }
+      : { ok: false, status: 429, body: { cancel: async () => {} } }
+  )
   const result = await f.run()
   assert.equal(result.status, 502)
   assert.equal(typeof result.jsonBody.error, 'string')
   assert.equal(result.jsonBody.verdict, undefined)
   assert.equal(f.requests.length, 2)
-  assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [['verify_failed', { operation: 'search', code: 'HTTP_ERROR' }]])
+  assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [
+    ['verify_failed', { operation: 'search', code: 'HTTP_ERROR' }],
+  ])
 })

@@ -1,4 +1,8 @@
-const { createDeadline, safeErrorCode, OPERATION_TIMEOUT_MS } = require('../lib/providerHttp')
+const {
+  createDeadline,
+  safeErrorCode,
+  OPERATION_TIMEOUT_MS,
+} = require('../lib/providerHttp')
 const { app } = require('@azure/functions')
 const { extractClaim } = require('../lib/claimExtraction')
 const { searchSources } = require('../lib/tavily')
@@ -26,8 +30,12 @@ function buildResponsePayload(sources, analysis) {
     if (stanceByUrl.has(reference.url)) {
       stanceByUrl.set(reference.url, 'context')
     } else {
-      stanceByUrl.set(reference.url,
-        ['supports', 'contradicts', 'context'].includes(reference.stance) ? reference.stance : 'context')
+      stanceByUrl.set(
+        reference.url,
+        ['supports', 'contradicts', 'context'].includes(reference.stance)
+          ? reference.stance
+          : 'context'
+      )
     }
   }
 
@@ -54,19 +62,29 @@ app.http('verify', {
     try {
       body = await request.json()
     } catch {
-      return { status: 400, jsonBody: { error: 'El cuerpo de la solicitud debe ser JSON válido.' } }
+      return {
+        status: 400,
+        jsonBody: { error: 'El cuerpo de la solicitud debe ser JSON válido.' },
+      }
     }
 
     const text = typeof body?.text === 'string' ? body.text.trim() : ''
     if (!text || text.length < 10) {
       return {
         status: 400,
-        jsonBody: { error: 'Falta el texto a verificar (mínimo 10 caracteres).' },
+        jsonBody: {
+          error: 'Falta el texto a verificar (mínimo 10 caracteres).',
+        },
       }
     }
 
     if (text.length > 50_000) {
-      return { status: 400, jsonBody: { error: 'El texto a verificar supera el máximo de 50000 caracteres.' } }
+      return {
+        status: 400,
+        jsonBody: {
+          error: 'El texto a verificar supera el máximo de 50000 caracteres.',
+        },
+      }
     }
 
     const deadline = createDeadline(OPERATION_TIMEOUT_MS)
@@ -74,7 +92,10 @@ app.http('verify', {
     try {
       // 1) Identificar la afirmación puntual a verificar (US04) — evita que se
       //    diluya en posts largos con mucho contexto alrededor de un solo dato.
-      const { claim, isLikelySatire } = await extractClaim(text, deadline.signal)
+      const { claim, isLikelySatire } = await extractClaim(
+        text,
+        deadline.signal
+      )
 
       // 2) Buscar fuentes sobre esa afirmación específica, no sobre el post entero.
       operation = 'search'
@@ -82,29 +103,46 @@ app.http('verify', {
       const sources = await searchSources(claim, deadline.signal)
 
       // Comprobar el mismo fragmento que recibe Gemini; no mide calidad ni veracidad.
-      const hasUsableContent = sources.some((source) =>
-        typeof source.content === 'string' && source.content.slice(0, 800).trim().length > 0)
+      const hasUsableContent = sources.some(
+        (source) =>
+          typeof source.content === 'string' &&
+          source.content.slice(0, 800).trim().length > 0
+      )
       if (!hasUsableContent) {
-        return { status: 200, jsonBody: buildResponsePayload(sources, {
-          verdict: 'neutral',
-          confidence: 0, // Ausencia de evidencia; no es una probabilidad calibrada.
-          explanation: 'No hay evidencia suficiente para evaluar esta afirmación.',
-          evidence: 'La búsqueda no proporcionó fuentes con contenido textual utilizable. No se puede concluir si la afirmación es verdadera o falsa.',
-          sourceStances: [],
-        }) }
+        return {
+          status: 200,
+          jsonBody: buildResponsePayload(sources, {
+            verdict: 'neutral',
+            confidence: 0, // Ausencia de evidencia; no es una probabilidad calibrada.
+            explanation:
+              'No hay evidencia suficiente para evaluar esta afirmación.',
+            evidence:
+              'La búsqueda no proporcionó fuentes con contenido textual utilizable. No se puede concluir si la afirmación es verdadera o falsa.',
+            sourceStances: [],
+          }),
+        }
       }
 
       // 3) Analizar con el texto completo como contexto + la señal de sátira.
       operation = 'analyze'
       deadline.signal.throwIfAborted()
-      const analysis = await analyzeClaim(claim, text, sources, isLikelySatire, deadline.signal)
+      const analysis = await analyzeClaim(
+        claim,
+        text,
+        sources,
+        isLikelySatire,
+        deadline.signal
+      )
 
       return { status: 200, jsonBody: buildResponsePayload(sources, analysis) }
     } catch (err) {
       context.error('verify_failed', { operation, code: safeErrorCode(err) })
       return {
         status: 502,
-        jsonBody: { error: 'No se pudo completar la verificación. Intenta de nuevo en unos segundos.' },
+        jsonBody: {
+          error:
+            'No se pudo completar la verificación. Intenta de nuevo en unos segundos.',
+        },
       }
     } finally {
       deadline.dispose()
