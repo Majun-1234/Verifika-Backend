@@ -4,7 +4,9 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const root = path.resolve(process.argv[2])
-const denyNetwork = () => { throw new Error('NETWORK_FORBIDDEN') }
+const denyNetwork = () => {
+  throw new Error('NETWORK_FORBIDDEN')
+}
 globalThis.fetch = denyNetwork
 for (const name of ['node:http', 'node:https']) {
   const transport = require(name)

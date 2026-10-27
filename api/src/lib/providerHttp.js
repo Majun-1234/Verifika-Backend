@@ -3,12 +3,20 @@ const GEMINI_TIMEOUT_MS = 30_000
 const TAVILY_TIMEOUT_MS = 15_000
 const OPERATION_TIMEOUT_MS = 60_000
 class ProviderError extends Error {
-  constructor(code) { super(code); this.code = code }
+  constructor(code) {
+    super(code)
+    this.code = code
+  }
 }
 function createDeadline(ms, parentSignal) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(new ProviderError('TIMEOUT')), ms)
-  const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal
+  const timer = setTimeout(
+    () => controller.abort(new ProviderError('TIMEOUT')),
+    ms
+  )
+  const signal = parentSignal
+    ? AbortSignal.any([parentSignal, controller.signal])
+    : controller.signal
   return { signal, dispose: () => clearTimeout(timer) }
 }
 async function fetchJson(url, options, timeoutMs, parentSignal) {
@@ -25,13 +33,31 @@ async function fetchJson(url, options, timeoutMs, parentSignal) {
   } catch (error) {
     if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
     if (error instanceof ProviderError) throw error
-    throw new ProviderError(error instanceof SyntaxError ? 'INVALID_RESPONSE' : 'NETWORK_ERROR')
+    throw new ProviderError(
+      error instanceof SyntaxError ? 'INVALID_RESPONSE' : 'NETWORK_ERROR'
+    )
   } finally {
     deadline.dispose()
   }
 }
 function safeErrorCode(error) {
-  return error instanceof ProviderError && ['TIMEOUT', 'HTTP_ERROR', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'CONFIGURATION'].includes(error.code)
-    ? error.code : 'INTERNAL_ERROR'
+  return error instanceof ProviderError &&
+    [
+      'TIMEOUT',
+      'HTTP_ERROR',
+      'INVALID_RESPONSE',
+      'NETWORK_ERROR',
+      'CONFIGURATION',
+    ].includes(error.code)
+    ? error.code
+    : 'INTERNAL_ERROR'
 }
-module.exports = { GEMINI_TIMEOUT_MS, TAVILY_TIMEOUT_MS, OPERATION_TIMEOUT_MS, ProviderError, createDeadline, fetchJson, safeErrorCode }
+module.exports = {
+  GEMINI_TIMEOUT_MS,
+  TAVILY_TIMEOUT_MS,
+  OPERATION_TIMEOUT_MS,
+  ProviderError,
+  createDeadline,
+  fetchJson,
+  safeErrorCode,
+}

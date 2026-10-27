@@ -5,18 +5,36 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { crc32 } = require('node:zlib')
 const MAX_BYTES = 64 * 1024 * 1024
-function check(ok, code) { if (!ok) throw new Error(code) }
+function check(ok, code) {
+  if (!ok) throw new Error(code)
+}
 function safeName(name) {
-  check(typeof name === 'string' && name.length > 0 && name.length <= 500, 'UNSAFE_PATH')
+  check(
+    typeof name === 'string' && name.length > 0 && name.length <= 500,
+    'UNSAFE_PATH'
+  )
   check(/^[A-Za-z0-9@_./+-]+$/.test(name), 'UNSAFE_PATH')
-  check(name.split('/').every(p => p && p !== '.' && p !== '..' && !p.endsWith('.')
-    && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(p)), 'UNSAFE_PATH')
+  check(
+    name
+      .split('/')
+      .every(
+        (p) =>
+          p &&
+          p !== '.' &&
+          p !== '..' &&
+          !p.endsWith('.') &&
+          !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(p)
+      ),
+    'UNSAFE_PATH'
+  )
   return name
 }
 function canonical(entries) {
   check(entries.length > 0 && entries.length < 65535, 'ZIP_ENTRY_COUNT')
   const seen = new Set()
-  const sorted = [...entries].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  const sorted = [...entries].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  )
   for (const e of sorted) {
     safeName(e.name)
     const key = e.name.toLowerCase()
@@ -35,8 +53,10 @@ function canonical(entries) {
   return sorted
 }
 function encode(entries) {
-  const locals = [], central = []
-  let offset = 0, total = 0
+  const locals = [],
+    central = []
+  let offset = 0,
+    total = 0
   for (const e of canonical(entries)) {
     total += e.data.length
     check(total <= MAX_BYTES, 'ZIP_SIZE_LIMIT')
@@ -71,21 +91,32 @@ function encode(entries) {
   return Buffer.concat([...locals, directory, end])
 }
 function decode(zip) {
-  check(Buffer.isBuffer(zip) && zip.length >= 22 && zip.length <= MAX_BYTES * 2, 'INVALID_ZIP')
+  check(
+    Buffer.isBuffer(zip) && zip.length >= 22 && zip.length <= MAX_BYTES * 2,
+    'INVALID_ZIP'
+  )
   const end = zip.length - 22
   check(zip.readUInt32LE(end) === 0x06054b50, 'INVALID_ZIP')
   const count = zip.readUInt16LE(end + 10)
   let cursor = zip.readUInt32LE(end + 16)
   const entries = []
   for (let i = 0; i < count; i++) {
-    check(cursor + 46 <= end && zip.readUInt32LE(cursor) === 0x02014b50, 'INVALID_ZIP')
+    check(
+      cursor + 46 <= end && zip.readUInt32LE(cursor) === 0x02014b50,
+      'INVALID_ZIP'
+    )
     const size = zip.readUInt32LE(cursor + 24)
     const nameLength = zip.readUInt16LE(cursor + 28)
     const local = zip.readUInt32LE(cursor + 42)
     check(cursor + 46 + nameLength <= end && local + 30 <= end, 'INVALID_ZIP')
-    const name = zip.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8')
+    const name = zip
+      .subarray(cursor + 46, cursor + 46 + nameLength)
+      .toString('utf8')
     safeName(name)
-    check(zip.readUInt32LE(cursor + 38) === ((0o100644 * 65536) >>> 0), 'UNSAFE_MODE')
+    check(
+      zip.readUInt32LE(cursor + 38) === (0o100644 * 65536) >>> 0,
+      'UNSAFE_MODE'
+    )
     const start = local + 30 + nameLength
     check(size <= MAX_BYTES && start + size <= end, 'INVALID_ZIP')
     const data = zip.subarray(start, start + size)
@@ -99,7 +130,10 @@ function decode(zip) {
   return entries
 }
 function walk(root, prefix = '') {
-  check(fs.lstatSync(root).isDirectory() && !fs.lstatSync(root).isSymbolicLink(), 'UNSAFE_DIRECTORY')
+  check(
+    fs.lstatSync(root).isDirectory() && !fs.lstatSync(root).isSymbolicLink(),
+    'UNSAFE_DIRECTORY'
+  )
   const entries = []
   for (const name of fs.readdirSync(root).sort()) {
     const relative = safeName(prefix + name)

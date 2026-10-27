@@ -1,5 +1,12 @@
-const { parseGeminiResponse, validateExtraction } = require('./responseValidation')
-const { fetchJson, ProviderError, GEMINI_TIMEOUT_MS } = require('./providerHttp')
+const {
+  parseGeminiResponse,
+  validateExtraction,
+} = require('./responseValidation')
+const {
+  fetchJson,
+  ProviderError,
+  GEMINI_TIMEOUT_MS,
+} = require('./providerHttp')
 const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
 
@@ -41,21 +48,26 @@ async function extractClaim(text, signal) {
     throw new ProviderError('CONFIGURATION')
   }
 
-  const data = await fetchJson(GEMINI_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: buildPrompt(text) }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA,
-        temperature: 0.1,
+  const data = await fetchJson(
+    GEMINI_ENDPOINT,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
-    }),
-  }, GEMINI_TIMEOUT_MS, signal)
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: buildPrompt(text) }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: RESPONSE_SCHEMA,
+          temperature: 0.1,
+        },
+      }),
+    },
+    GEMINI_TIMEOUT_MS,
+    signal
+  )
   return validateExtraction(parseGeminiResponse(data))
 }
 

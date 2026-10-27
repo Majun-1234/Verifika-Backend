@@ -10,6 +10,12 @@ trigger:
       - tests/**
       - scripts/**
       - azure-pipelines.yml
+      - package.json
+      - package-lock.json
+      - .oxlintrc.json
+      - .prettierrc.json
+      - .prettierignore
+      - .husky/**
 
 pool:
   vmImage: ubuntu-24.04
@@ -29,6 +35,15 @@ stages:
             inputs:
               version: '24.16.0'
               checkLatest: false
+
+          - bash: |
+              set -euo pipefail
+              npm ci --include=dev --ignore-scripts --no-audit --no-fund
+              npm run quality
+            displayName: Instalar y comprobar herramientas de calidad
+            workingDirectory: $(Build.SourcesDirectory)
+            env:
+              HUSKY: '0'
 
           - bash: |
               set -euo pipefail
