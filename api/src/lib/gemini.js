@@ -83,6 +83,10 @@ FUENTES ENCONTRADAS (sobre la afirmación específica):
 ${sourcesBlock || '(no se encontraron fuentes relacionadas)'}
 
 Instrucciones:
+- El orden de las fuentes y la procedencia del dominio no certifican autoridad ni veracidad. Comprueba la pertinencia del fragmento, qué dato aporta y si responde a la afirmación; una página institucional no relacionada tampoco es respaldo.
+- Varias URL que reproducen el mismo contenido no son evidencias independientes. No uses el número de fuentes como prueba de veracidad.
+- Una publicación social puede ser fuente primaria sobre lo publicado o sucedido allí, pero no prueba automáticamente la verdad de lo que afirma. Distingue ambas preguntas según el texto original.
+- Si solo hay repeticiones, menciones o fragmentos insuficientes para evaluar la afirmación, clasifícalos como "context", usa "neutral" y expresa la limitación. No presentes confianza elevada por falta de evidencia ni inventes una calibración estadística.
 - Evalúa el significado completo de la afirmación, no palabras aisladas. Conserva aproximaciones, negaciones, cantidades, unidades y condiciones.
 - Si la afirmación extraída difiere del texto original, prevalece el texto original: no evalúes una versión más tajante o precisa que la que el usuario expresó.
 - "Aproximadamente", "alrededor de" y "cerca de" no significan "exactamente". Una diferencia de precisión compatible con una aproximación razonable no es por sí sola una contradicción factual ni motivo para un veredicto cuestionable.
