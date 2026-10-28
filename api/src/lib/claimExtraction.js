@@ -33,6 +33,11 @@ function buildPrompt(text) {
 TEXTO:
 "${text}"
 
+Reglas de fidelidad:
+- Conserva aproximaciones ("aproximadamente", "alrededor de", "cerca de"), negaciones, cantidades, unidades y condiciones del texto original.
+- No transformes una afirmación aproximada en una afirmación exacta ni añadas una precisión que el texto no exige. Conserva también las exigencias explícitas de exactitud.
+- Resume el significado completo de la afirmación, no palabras aisladas; no omitas matices para optimizar la búsqueda.
+
 Tareas:
 1. Identifica la afirmación factual más específica y comprobable que contiene (no el tema general — el dato puntual que se podría verificar). Resúmela en una frase corta, clara, optimizada para buscarla en un motor de búsqueda.
 2. Determina si el texto es claramente humor, sátira o una broma evidente (exageración absurda a propósito, no busca ser creída literalmente), a diferencia de una afirmación seria que sí pretende pasar por información real.`

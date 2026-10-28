@@ -83,6 +83,12 @@ FUENTES ENCONTRADAS (sobre la afirmación específica):
 ${sourcesBlock || '(no se encontraron fuentes relacionadas)'}
 
 Instrucciones:
+- Evalúa el significado completo de la afirmación, no palabras aisladas. Conserva aproximaciones, negaciones, cantidades, unidades y condiciones.
+- Si la afirmación extraída difiere del texto original, prevalece el texto original: no evalúes una versión más tajante o precisa que la que el usuario expresó.
+- "Aproximadamente", "alrededor de" y "cerca de" no significan "exactamente". Una diferencia de precisión compatible con una aproximación razonable no es por sí sola una contradicción factual ni motivo para un veredicto cuestionable.
+- Juzga si la aproximación es razonable según la evidencia, las unidades y el contexto; no aceptes cualquier diferencia por incluir una aproximación. Si el texto exige exactitud, evalúa esa exigencia sin suavizarla. Si falta evidencia para decidir, usa "neutral".
+- Una fuente que simplemente repite o menciona la afirmación no es automáticamente evidencia de respaldo. Asigna "supports" o "contradicts" solo cuando el contenido aportado contenga datos que sustenten esa relación; en otro caso usa "context".
+- Explica qué dato de las fuentes justifica la conclusión sobre el texto original y mantén la explicación coherente con el veredicto, sin inventar evidencia.
 - Si las fuentes respaldan la afirmación con claridad, usa "trust".
 - Si hay evidencia mixta, contexto faltante, o la afirmación exagera algo real, usa "caution".
 - Si las fuentes contradicen la afirmación o señalan manipulación, usa "alert".
