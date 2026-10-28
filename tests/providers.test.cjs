@@ -643,3 +643,106 @@ test('error HTTP real de Tavily no se transforma en neutral', async () => {
     ['verify_failed', { operation: 'search', code: 'HTTP_ERROR' }],
   ])
 })
+
+// Estas pruebas verifican las instrucciones enviadas, no la obediencia del modelo.
+for (const [label, original, extracted] of [
+  [
+    'aproximación',
+    'La Tierra tarda aproximadamente 365 días en completar una órbita alrededor del Sol.',
+    'La Tierra tarda 365 días en completar una órbita alrededor del Sol.',
+  ],
+  [
+    'exactitud',
+    'El trayecto mide exactamente 10 km.',
+    'El trayecto mide 10 km.',
+  ],
+  [
+    'negación',
+    'El vehículo no supera los 80 km/h.',
+    'El vehículo supera los 80 km/h.',
+  ],
+  [
+    'cantidad, unidades y condición',
+    'El agua hierve cerca de 100 °C a una presión de 1 atm.',
+    'El agua hierve a 100 °C.',
+  ],
+]) {
+  test(
+    'interpretación: instrucciones y texto original llegan a Gemini (' +
+      label +
+      ')',
+    async () => {
+      const analysis = {
+        verdict: 'neutral',
+        confidence: 0,
+        explanation: 'Respuesta simulada, no evalúa la afirmación.',
+        evidence: 'Evidencia simulada.',
+        sourceStances: [
+          { url: 'https://example.org/source', stance: 'context' },
+        ],
+      }
+      const f = fixture(async (_url, _options, count) => ({
+        ok: true,
+        json: async () =>
+          wrapGemini(
+            count === 1 ? { claim: extracted, isLikelySatire: false } : analysis
+          ),
+      }))
+      const extraction = await f
+        .load('lib/claimExtraction.js')
+        .extractClaim(original)
+      const result = await f.load('lib/gemini.js').analyzeClaim(
+        extraction.claim,
+        original,
+        [
+          {
+            title: 'Fuente simulada',
+            url: 'https://example.org/source',
+            content: 'Texto que solo menciona la afirmación.',
+          },
+        ],
+        extraction.isLikelySatire
+      )
+      assert.equal(f.requests.length, 2)
+      const bodies = f.requests.map(({ options }) => JSON.parse(options.body))
+      const prompts = bodies.map((body) => body.contents[0].parts[0].text)
+      for (const prompt of prompts) {
+        assert.ok(prompt.includes(original))
+        for (const instruction of [
+          'aproximaciones',
+          'negaciones',
+          'cantidades',
+          'unidades',
+          'condiciones',
+          'significado completo',
+        ]) {
+          assert.ok(prompt.includes(instruction), instruction)
+        }
+      }
+      assert.match(
+        prompts[0],
+        /No transformes una afirmación aproximada en una afirmación exacta/
+      )
+      assert.match(prompts[0], /exigencias explícitas de exactitud/)
+      assert.ok(prompts[1].includes(extracted))
+      assert.match(prompts[1], /prevalece el texto original/)
+      assert.match(prompts[1], /no es por sí sola una contradicción factual/)
+      assert.match(prompts[1], /no aceptes cualquier diferencia/)
+      assert.match(prompts[1], /exactitud, evalúa esa exigencia sin suavizarla/)
+      assert.match(prompts[1], /simplemente repite o menciona/)
+      assert.match(prompts[1], /en otro caso usa "context"/)
+      assert.match(prompts[1], /explicación coherente con el veredicto/)
+      assert.equal(bodies[0].generationConfig.temperature, 0.1)
+      assert.equal(bodies[1].generationConfig.temperature, 0.2)
+      for (const request of f.requests) {
+        assert.equal(
+          request.url,
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
+        )
+        assert.equal(request.options.method, 'POST')
+      }
+      assert.equal(JSON.stringify(result), JSON.stringify(analysis))
+      assert.equal(f.timers.size, 0)
+    }
+  )
+}
