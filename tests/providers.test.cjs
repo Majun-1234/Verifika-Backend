@@ -527,7 +527,7 @@ test('Tavily: Bearer sin clave en JSON y parametros conservados', async () => {
   assert.equal(options.headers.Authorization, 'Bearer FAKE_KEY')
   assert.equal(options.headers['Content-Type'], 'application/json')
   assert.deepEqual(JSON.parse(options.body), {
-    query: 'claim',
+    query: 'claim fuentes documentación datos',
     search_depth: 'advanced',
     max_results: 5,
     include_answer: false,
@@ -746,3 +746,202 @@ for (const [label, original, extracted] of [
     }
   )
 }
+
+for (const claim of [
+  'La Tierra tarda aproximadamente 365 días en completar una órbita.',
+  'El trayecto mide exactamente 10 km.',
+  'El vehículo no supera los 80 km/h.',
+  'El agua hierve cerca de 100 °C si la presión es 1 atm.',
+]) {
+  test('búsqueda documental conserva significado: ' + claim, async () => {
+    const f = fixture(async () => ({
+      ok: true,
+      json: async () => ({ results: [] }),
+    }))
+    await f.load('lib/tavily.js').searchSources('  ' + claim + '\n')
+    assert.equal(f.requests.length, 1)
+    const body = JSON.parse(f.requests[0].options.body)
+    assert.equal(body.query, claim + ' fuentes documentación datos')
+    assert.equal(body.max_results, 5)
+    assert.equal(body.search_depth, 'advanced')
+    assert.equal(body.include_answer, false)
+  })
+}
+
+async function selectedSources(
+  results,
+  claim = 'Duración aproximada de la órbita terrestre'
+) {
+  const f = fixture(async () => ({ ok: true, json: async () => ({ results }) }))
+  const selected = await f.load('lib/tavily.js').searchSources(claim)
+  assert.equal(f.requests.length, 1)
+  return JSON.parse(JSON.stringify(selected))
+}
+const candidate = (url, content, score) => ({
+  title: 'Fuente simulada',
+  url,
+  content,
+  ...(score === undefined ? {} : { score }),
+})
+
+test('selección: contenido, relevancia y procedencia; dominio no vence pertinencia', async () => {
+  const results = [
+    candidate('https://instagram.com/p/1', 'Datos de una publicación', 0.8),
+    candidate('https://institution.example/study', 'Datos documentales', 0.8),
+    candidate('https://institution.example/unrelated', 'Otro tema', 0.1),
+    candidate('https://example.org/empty', '', 1),
+    candidate(
+      'https://facebook.com/post/2',
+      'Información más pertinente',
+      0.95
+    ),
+  ]
+  const selected = await selectedSources(results)
+  assert.deepEqual(
+    selected.map((s) => s.url),
+    [
+      results[4].url,
+      results[1].url,
+      results[0].url,
+      results[2].url,
+      results[3].url,
+    ]
+  )
+  assert.ok(
+    selected.every(
+      (s) => Object.keys(s).sort().join(',') === 'content,title,url'
+    )
+  )
+  for (const source of selected)
+    assert.equal(
+      source.content,
+      results.find((r) => r.url === source.url).content
+    )
+})
+
+test('selección: scores ausentes o inválidos no inventan baja pertinencia', async () => {
+  for (const score of [undefined, null, '0.9', NaN, 2]) {
+    const results = [
+      candidate('https://instagram.com/p/1', 'Social'),
+      candidate('https://example.org/1', 'Documento uno', score),
+      candidate('https://example.org/2', 'Documento dos', 0.99),
+    ]
+    const selected = await selectedSources(results)
+    assert.deepEqual(
+      selected.map((s) => s.url),
+      [results[1].url, results[2].url, results[0].url]
+    )
+  }
+})
+
+test('duplicados: URL, seguimiento y fragmentos extensos idénticos; conserva parámetros de contenido', async () => {
+  const content =
+    'Fragmento documental compartido que describe mediciones, condiciones y resultados de un estudio. '
+  const results = [
+    candidate('https://example.org/doc?id=1', content, 0.9),
+    candidate(
+      'https://example.org/doc?id=1&utm_source=feed&utm_medium=social&fbclid=tracking#section',
+      '',
+      0.99
+    ),
+    candidate('https://copy.example/doc', content.replaceAll(' ', '  '), 0.8),
+    candidate('https://example.org/doc?id=2', 'Contenido distinto', 0.7),
+    candidate('https://example.org/doc?id=1', content, 0.6),
+  ]
+  const selected = await selectedSources(results)
+  assert.deepEqual(
+    selected.map((s) => s.url),
+    [results[0].url, results[3].url]
+  )
+  assert.equal(selected[0].content, content)
+})
+
+test('selección: conserva redes pertinentes y no confunde dominios parecidos', async () => {
+  const results = [
+    candidate('https://www.instagram.com/p/1', 'Publicación original', 0.8),
+    candidate('https://example.org/report', 'Resumen de la publicación', 0.8),
+  ]
+  for (const claim of [
+    'La cuenta anunció una medida en Instagram',
+    'La cuenta publicó en X',
+    'La publicación está en https://instagram.com/p/1',
+  ]) {
+    const selected = await selectedSources(results, claim)
+    assert.deepEqual(
+      selected.map((s) => s.url),
+      results.map((s) => s.url)
+    )
+  }
+  const lookalike = [
+    candidate('https://notinstagram.com/doc', 'Texto'),
+    candidate('https://example.org/doc', 'Otro texto'),
+  ]
+  assert.deepEqual(
+    (await selectedSources(lookalike)).map((s) => s.url),
+    lookalike.map((s) => s.url)
+  )
+})
+
+test('selección: conserva fuentes limitadas, vacías y menciones breves sin fingir independencia', async () => {
+  const results = [
+    candidate('https://instagram.com/p/1', 'Mención'),
+    candidate('https://facebook.com/p/2', 'Mención'),
+    candidate('https://example.org/empty', null),
+  ]
+  assert.equal((await selectedSources(results)).length, 3)
+  assert.deepEqual(await selectedSources([]), [])
+  const empty = [
+    candidate('https://example.org/a', ''),
+    candidate('https://example.org/b', null),
+  ]
+  assert.deepEqual(await selectedSources(empty), empty)
+})
+
+test('evidencia limitada: instrucciones llegan a Gemini y contrato HTTP conserva incertidumbre del modelo', async () => {
+  const source = candidate(
+    'https://instagram.com/p/1',
+    'La publicación solo repite la afirmación.'
+  )
+  const analysis = {
+    verdict: 'neutral',
+    confidence: 12,
+    explanation: 'No hay datos suficientes.',
+    evidence: 'Solo hay una mención.',
+    sourceStances: [{ url: source.url, stance: 'context' }],
+  }
+  const f = fixture(async (_url, _options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? providers[0][4]
+        : count === 2
+          ? { results: [source] }
+          : wrapGemini(analysis),
+  }))
+  const result = await f.run()
+  assert.equal(f.requests.length, 3)
+  assert.equal(result.status, 200)
+  assert.equal(result.jsonBody.confidence, 12)
+  assert.equal(result.jsonBody.verdict, 'neutral')
+  assert.equal(result.jsonBody.sources[0].stance, 'context')
+  assert.deepEqual(Object.keys(result.jsonBody).sort(), [
+    'confidence',
+    'evidence',
+    'explanation',
+    'sources',
+    'verdict',
+  ])
+  const prompt = JSON.parse(f.requests[2].options.body).contents[0].parts[0]
+    .text
+  for (const instruction of [
+    'no certifican autoridad ni veracidad',
+    'no son evidencias independientes',
+    'No uses el número de fuentes',
+    'puede ser fuente primaria',
+    'no prueba automáticamente la verdad',
+    'clasifícalos como "context", usa "neutral"',
+    'No presentes confianza elevada',
+  ]) {
+    assert.ok(prompt.includes(instruction), instruction)
+  }
+})
