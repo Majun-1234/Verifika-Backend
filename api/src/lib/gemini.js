@@ -1,3 +1,4 @@
+const { prepareEvidenceFragment } = require('./evidencePreparation')
 const {
   parseGeminiResponse,
   validateAnalysis,
@@ -60,10 +61,13 @@ const RESPONSE_SCHEMA = {
 }
 
 function buildPrompt(claim, originalText, sources, isLikelySatire) {
+  const fragments = sources.map((source) =>
+    prepareEvidenceFragment(source, claim)
+  )
   const sourcesBlock = sources
     .map(
       (s, i) =>
-        `[${i + 1}] ${s.title}\nURL: ${s.url}\nContenido: ${s.content?.slice(0, 800)}`
+        `[${i + 1}] ${s.title}\nURL: ${s.url}\nContenido: ${fragments[i]}`
     )
     .join('\n\n')
 

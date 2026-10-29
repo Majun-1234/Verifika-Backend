@@ -37,7 +37,10 @@ function fixture(failAt) {
   const dependency =
     (name, result) =>
     async (...args) => {
-      calls.push({ name, args: plain(args.slice(0, -1)) })
+      calls.push({
+        name,
+        args: plain(name === 'search' ? [args[0], args[2]] : args.slice(0, -1)),
+      })
       if (failAt === name)
         throw new Error(
           'Fallo simulado interno SECRET_CANARY user-content https://secret.invalid/?key=CANARY'
@@ -45,6 +48,7 @@ function fixture(failAt) {
       return result
     }
   const modules = {
+    '../lib/evidencePreparation': require('../api/src/lib/evidencePreparation'),
     '../lib/providerHttp': require('../api/src/lib/providerHttp'),
     '@azure/functions': {
       app: {
@@ -138,7 +142,7 @@ test('diez caracteres y espacios: flujo y contrato de respuesta compatibles', as
     ['extract', 'search', 'analyze']
   )
   assert.deepEqual(f.calls[0].args, ['1234567890'])
-  assert.deepEqual(f.calls[1].args, ['Afirmación'])
+  assert.deepEqual(f.calls[1].args, ['Afirmación', {}])
   assert.deepEqual(f.calls[2].args, [
     'Afirmación',
     '1234567890',

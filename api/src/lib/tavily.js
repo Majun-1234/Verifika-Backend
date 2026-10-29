@@ -1,3 +1,9 @@
+const { buildSearchPolicy } = require('./searchPolicy')
+const {
+  socialPlatform,
+  requiresSocialSource,
+  prepareEvidenceFragment,
+} = require('./evidencePreparation')
 const { validateSearch } = require('./responseValidation')
 const {
   fetchJson,
@@ -6,20 +12,11 @@ const {
 } = require('./providerHttp')
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 // Procedencia, no autoridad: nunca determina un veredicto ni excluye redes.
-const SOCIAL_HOSTS = [
-  'facebook.com',
-  'instagram.com',
-  'x.com',
-  'twitter.com',
-  'tiktok.com',
-]
 const normalizeSpaces = (text) => text.replace(/\s+/g, ' ').trim()
 function sourceIdentity(url) {
   try {
     const parsed = new URL(url)
-    const social = SOCIAL_HOSTS.some(
-      (host) => parsed.hostname === host || parsed.hostname.endsWith('.' + host)
-    )
+    const social = Boolean(socialPlatform(url))
     // Solo fragmentos y seguimiento conocido: conservar parámetros de contenido.
     parsed.hash = ''
     // oxlint-disable-next-line unicorn/no-useless-spread -- Instantánea necesaria: delete modifica el iterador de parámetros.
@@ -33,17 +30,15 @@ function sourceIdentity(url) {
     return { key: url, social: false }
   }
 }
-function selectSources(results, claim) {
+function selectSources(results, claim, policy) {
   // La mención explícita conserva la prioridad social: no certifica fuente primaria.
   const socialContext =
-    /\b(facebook|instagram|twitter|tiktok)\b|\bX\b|\bx\.com\b/i.test(claim)
+    policy.requiresOriginalSource === true || requiresSocialSource(claim)
   const ranked = results.map((source, index) => ({
     source,
     index,
     ...sourceIdentity(source.url),
-    usable:
-      typeof source.content === 'string' &&
-      source.content.slice(0, 800).trim().length > 0,
+    usable: prepareEvidenceFragment(source, claim).trim().length > 0,
     relevance:
       Number.isFinite(source.score) && source.score >= 0 && source.score <= 1
         ? source.score
@@ -56,12 +51,35 @@ function selectSources(results, claim) {
     (a, b) =>
       Number(b.usable) - Number(a.usable) ||
       (comparableScores ? b.relevance - a.relevance : 0) ||
-      (socialContext ? 0 : Number(a.social) - Number(b.social)) ||
       a.index - b.index
   )
+  if (comparableScores && !socialContext) {
+    // Margen experimental; grupos anclados al mejor score, no encadenados.
+    const margin = 0.05
+    for (let start = 0; start < ranked.length;) {
+      let end = start + 1
+      while (
+        end < ranked.length &&
+        ranked[end].usable === ranked[start].usable &&
+        ranked[start].relevance - ranked[end].relevance <=
+          margin + Number.EPSILON
+      )
+        end++
+      const group = ranked
+        .slice(start, end)
+        .sort(
+          (a, b) =>
+            Number(a.social) - Number(b.social) ||
+            b.relevance - a.relevance ||
+            a.index - b.index
+        )
+      ranked.splice(start, group.length, ...group)
+      start = end
+    }
+  }
   const urls = new Set()
   const contents = new Set()
-  return ranked
+  const selected = ranked
     .filter(({ source, key }) => {
       const content =
         typeof source.content === 'string'
@@ -80,6 +98,7 @@ function selectSources(results, claim) {
       url: source.url,
       content: source.content,
     }))
+  return selected
 }
 
 /**
@@ -87,12 +106,14 @@ function selectSources(results, claim) {
  * Devuelve resultados ya con el contenido extraído, listos para pasarle
  * al modelo como contexto (evita depender del "grounding" pago de Gemini).
  */
-async function searchSources(claim, signal) {
+async function searchSources(claim, signal, classification) {
   const apiKey = process.env.TAVILY_API_KEY
   if (!apiKey) {
     throw new ProviderError('CONFIGURATION')
   }
 
+  const policy = buildSearchPolicy(claim, classification)
+  const { query } = policy
   const data = await fetchJson(
     TAVILY_ENDPOINT,
     {
@@ -102,7 +123,7 @@ async function searchSources(claim, signal) {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        query: `${normalizeSpaces(claim)} fuentes documentación datos`,
+        query,
         search_depth: 'advanced',
         max_results: 5,
         include_answer: false,
@@ -112,7 +133,8 @@ async function searchSources(claim, signal) {
     signal
   )
 
-  return selectSources(validateSearch(data), claim)
+  const results = validateSearch(data)
+  return selectSources(results, claim, policy)
 }
 
 module.exports = { searchSources }

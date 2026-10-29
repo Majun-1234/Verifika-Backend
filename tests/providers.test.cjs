@@ -76,10 +76,10 @@ function fixture(
           timer.fn()
         }
     },
-    run() {
+    run(text = 'USER_PRIVATE_TEXT') {
       load('functions/verify.js')
       return registration.handler(
-        { json: async () => ({ text: 'USER_PRIVATE_TEXT' }) },
+        { json: async () => ({ text }) },
         { error: (...args) => errors.push(args) }
       )
     },
@@ -829,7 +829,7 @@ test('selección: scores ausentes o inválidos no inventan baja pertinencia', as
     const selected = await selectedSources(results)
     assert.deepEqual(
       selected.map((s) => s.url),
-      [results[1].url, results[2].url, results[0].url]
+      [results[0].url, results[1].url, results[2].url]
     )
   }
 })
@@ -944,4 +944,407 @@ test('evidencia limitada: instrucciones llegan a Gemini y contrato HTTP conserva
   ]) {
     assert.ok(prompt.includes(instruction), instruction)
   }
+})
+
+const PUBLIC_TEST_CLAIM =
+  'La Tierra tarda aproximadamente 365 días en completar una órbita alrededor del Sol.'
+const preparation = require('../api/src/lib/evidencePreparation')
+test('2.4.1: cinco candidatos, grupos y una sola busqueda', async () => {
+  const items = [
+    candidate('https://es.wikipedia.org/a', 'Dato A', 0.8775715),
+    candidate('https://instagram.com/p/a', 'Dato B', 0.86052185),
+    candidate('https://instagram.com/p/b', 'Dato C', 0.8524574),
+    candidate('https://www.ck12.org/a', 'Dato D', 0.8437023),
+    candidate('https://es.wikipedia.org/b', 'Dato E', 0.8399576),
+  ]
+  assert.deepEqual(
+    (await selectedSources(items)).map((s) => s.url),
+    [0, 3, 4, 1, 2].map((i) => items[i].url)
+  )
+  assert.deepEqual(
+    (await selectedSources(items, 'Lo publicado en Instagram')).map(
+      (s) => s.url
+    ),
+    items.map((s) => s.url)
+  )
+})
+for (const [score, order] of [
+  [0.85, [1, 0, 2]],
+  [0.8499, [0, 1, 2]],
+]) {
+  test('2.4.1: limite de grupo ' + score, async () => {
+    const items = [
+      candidate('https://instagram.com/a', 'A', 0.9),
+      candidate('https://example.org/b', 'B', score),
+      candidate('https://example.org/c', 'C', 0.81),
+    ]
+    assert.deepEqual(
+      (await selectedSources(items)).map((s) => s.url),
+      order.map((i) => items[i].url)
+    )
+  })
+}
+test('2.4.1: grupos anclados, sin encadenar ni saltar relevancia', async () => {
+  const items = [
+    candidate('https://instagram.com/a', 'A', 0.9),
+    candidate('https://instagram.com/b', 'B', 0.86),
+    candidate('https://example.org/c', 'C', 0.82),
+  ]
+  assert.deepEqual(
+    (await selectedSources(items)).map((s) => s.url),
+    items.map((s) => s.url)
+  )
+})
+test('2.4.1: empates estables y no confundir X matematica con plataforma', async () => {
+  const items = [
+    candidate('https://instagram.com/a', 'A', 0.8),
+    candidate('https://example.org/b', 'B', 0.8),
+    candidate('https://example.org/c', 'C', 0.8),
+  ]
+  assert.deepEqual(
+    (await selectedSources(items, 'La variable X vale 2')).map((s) => s.url),
+    [items[1].url, items[2].url, items[0].url]
+  )
+})
+test('2.4.1: limpieza exacta conserva matices, comentarios y promociones ambiguas', () => {
+  const text =
+    'No tarda exactamente 365 d\u00edas; tarda aproximadamente 365 d\u00edas. Distancia: 150 millones de km.'
+  const meaningful =
+    text +
+    '\nFollow the evidence, not popularity.\nSigue nuestra cuenta\nComentario de otra persona'
+  const source = candidate(
+    'https://www.instagram.com/p/a',
+    'Log In\nSign Up\nFollow\nReply\n' + meaningful
+  )
+  assert.equal(
+    preparation.prepareEvidenceFragment(source, 'Periodo orbital'),
+    meaningful
+  )
+  assert.equal(
+    preparation.prepareEvidenceFragment(source, 'La interfaz muestra Follow'),
+    source.content
+  )
+})
+for (const url of [
+  'https://example.org/a',
+  'https://notinstagram.com/a',
+  'https://facebook.com/a',
+]) {
+  test('2.4.1: no aplicar limpieza Instagram a ' + url, () => {
+    assert.equal(
+      preparation.prepareEvidenceFragment(candidate(url, 'Log In\nTexto')),
+      'Log In\nTexto'
+    )
+  })
+}
+for (const content of [
+  null,
+  undefined,
+  'Log In\nSign Up\nReply',
+  'Sign up for Instagram to stay in the loop.',
+]) {
+  test('2.4.1: contenido ausente o solo ruido ' + String(content), () => {
+    assert.equal(
+      preparation.hasUsableEvidence(
+        [candidate('https://instagram.com/a', content)],
+        'Orbita'
+      ),
+      false
+    )
+  })
+}
+test('2.4.1: limpieza antes del limite de 800, sin alterar contenido original', () => {
+  const content = 'Log In\n'.repeat(150) + 'A'.repeat(900)
+  const source = candidate('https://instagram.com/a', content)
+  assert.equal(
+    preparation.prepareEvidenceFragment(source, 'Orbita'),
+    'A'.repeat(800)
+  )
+  assert.equal(source.content, content)
+})
+test('2.4.1: deduplicar contenido original, no fragmentos limpiados', async () => {
+  const content = 'Dato original extenso. '.repeat(8)
+  const items = [
+    candidate('https://instagram.com/a', 'Log In\n' + content, 0.9),
+    candidate('https://instagram.com/b', 'Sign Up\n' + content, 0.9),
+  ]
+  const selected = await selectedSources(items)
+  assert.equal(selected.length, 2)
+  assert.equal(
+    preparation.prepareEvidenceFragment(selected[0]),
+    preparation.prepareEvidenceFragment(selected[1])
+  )
+})
+test('2.4.1: fragmento limpio exacto en prompt, contrato y numero de llamadas', async () => {
+  const url = 'https://instagram.com/p/synthetic'
+  const content = 'Log In\nFollow\n' + PUBLIC_TEST_CLAIM
+  const f = fixture(async (_url, _options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? wrapGemini({
+            claim: PUBLIC_TEST_CLAIM,
+            isLikelySatire: false,
+          })
+        : count === 2
+          ? { results: [candidate(url, content, 0.9)] }
+          : wrapGemini({
+              verdict: 'trust',
+              confidence: 80,
+              explanation: 'Simulada',
+              evidence: 'Simulada',
+              sourceStances: [{ url, stance: 'supports' }],
+            }),
+  }))
+  const result = await f.run(PUBLIC_TEST_CLAIM)
+  assert.equal(result.status, 200)
+  assert.equal(f.requests.length, 3)
+  const search = JSON.parse(f.requests[1].options.body)
+  assert.equal(search.max_results, 5)
+  assert.equal(
+    search.query,
+    PUBLIC_TEST_CLAIM + ' fuentes documentaci\u00f3n datos'
+  )
+  const prompt = JSON.parse(f.requests[2].options.body).contents[0].parts[0]
+    .text
+  assert.ok(prompt.includes('Contenido: ' + PUBLIC_TEST_CLAIM + '\n'))
+  assert.equal(prompt.includes('Log In'), false)
+  assert.deepEqual(Object.keys(result.jsonBody).sort(), [
+    'confidence',
+    'evidence',
+    'explanation',
+    'sources',
+    'verdict',
+  ])
+})
+test('2.4.1: solo ruido omite evaluacion final y conserva respuesta neutral', async () => {
+  const f = fixture(async (_url, _options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? wrapGemini({
+            claim: PUBLIC_TEST_CLAIM,
+            isLikelySatire: false,
+          })
+        : {
+            results: [
+              candidate('https://instagram.com/a', 'Log In\nSign Up', 0.99),
+            ],
+          },
+  }))
+  const result = await f.run(PUBLIC_TEST_CLAIM)
+  assert.equal(result.jsonBody.verdict, 'neutral')
+  assert.equal(f.requests.length, 2)
+  assert.equal(result.jsonBody.confidence, 0)
+})
+
+const {
+  normalizeClassification,
+  buildSearchPolicy,
+} = require('../api/src/lib/searchPolicy')
+const { validateExtraction } = require('../api/src/lib/responseValidation')
+const thematicCases = [
+  ['science', 'La Tierra tarda aproximadamente 365 dias.', 'estudios datos'],
+  [
+    'health',
+    'El tratamiento no reduce la fiebre en 2 horas.',
+    'evidencia cl\u00ednica estudios',
+  ],
+  ['news', 'El evento ocurrio ayer en Santiago.', 'cobertura fuentes'],
+  [
+    'politics_law',
+    'La norma chilena entro en vigor en 2024.',
+    'documentos normativa',
+  ],
+  [
+    'economy',
+    'La inflacion fue de aproximadamente 3 %.',
+    'estad\u00edsticas datos',
+  ],
+  [
+    'history_geography',
+    'La ciudad se fundo en 1900.',
+    'referencias documentos',
+  ],
+  [
+    'technology',
+    'El equipo admite hasta 16 GB de memoria.',
+    'documentaci\u00f3n t\u00e9cnica',
+  ],
+  [
+    'general',
+    'La afirmacion contiene varios temas.',
+    'fuentes documentaci\u00f3n datos',
+  ],
+]
+for (const [category, claim, suffix] of thematicCases) {
+  test('2.4.2: flujo tematico ' + category, async () => {
+    const url = 'https://example.org/document'
+    const f = fixture(async (_url, _options, count) => ({
+      ok: true,
+      json: async () =>
+        count === 1
+          ? wrapGemini({
+              claim,
+              isLikelySatire: false,
+              category,
+              requiresOriginalSource: false,
+            })
+          : count === 2
+            ? { results: [candidate(url, 'Contenido sintetico', 0.9)] }
+            : wrapGemini({
+                verdict: 'neutral',
+                confidence: 20,
+                explanation: 'Simulada',
+                evidence: 'Simulada',
+                sourceStances: [{ url, stance: 'context' }],
+              }),
+    }))
+    const response = await f.run(claim)
+    assert.equal(response.status, 200)
+    assert.equal(f.requests.length, 3)
+    const extraction = JSON.parse(f.requests[0].options.body)
+    assert.equal(
+      extraction.generationConfig.responseSchema.properties.category.enum
+        .length,
+      8
+    )
+    assert.ok(
+      extraction.contents[0].parts[0].text.includes(
+        'requiresOriginalSource=true'
+      )
+    )
+    const search = JSON.parse(f.requests[1].options.body)
+    assert.deepEqual(search, {
+      query: claim + ' ' + suffix,
+      search_depth: 'advanced',
+      max_results: 5,
+      include_answer: false,
+    })
+    assert.deepEqual(Object.keys(response.jsonBody).sort(), [
+      'confidence',
+      'evidence',
+      'explanation',
+      'sources',
+      'verdict',
+    ])
+  })
+}
+for (const category of [
+  undefined,
+  null,
+  42,
+  {},
+  [],
+  true,
+  'unknown',
+  '__proto__',
+  'constructor',
+]) {
+  test('2.4.2: categoria invalida ' + JSON.stringify(category), () => {
+    const value = validateExtraction({
+      claim: 'Texto no alterado',
+      isLikelySatire: false,
+      category,
+      requiresOriginalSource: false,
+    })
+    assert.equal(value.category, 'general')
+    assert.equal(
+      buildSearchPolicy(value.claim, value).query,
+      'Texto no alterado fuentes documentaci\u00f3n datos'
+    )
+  })
+}
+test('2.4.2: normaliza categoria sin alterar afirmacion', () => {
+  const claim =
+    '  No son exactamente 365 dias; aproximadamente 1 a\u00f1o, segun la norma de Chile de 2024.\n'
+  const value = validateExtraction({
+    claim,
+    isLikelySatire: false,
+    category: ' SCIENCE ',
+    requiresOriginalSource: false,
+  })
+  assert.equal(value.category, 'science')
+  assert.equal(value.claim, claim)
+  assert.equal(
+    buildSearchPolicy(claim, value).query,
+    claim.trim() + ' estudios datos'
+  )
+})
+for (const input of [undefined, null, 'false', 'true', 0, 1, {}, []]) {
+  test('2.4.2: original desconocido ' + JSON.stringify(input), () => {
+    const normalized = normalizeClassification({
+      category: 'health',
+      requiresOriginalSource: input,
+    })
+    assert.equal(normalized.requiresOriginalSource, null)
+    assert.equal(
+      buildSearchPolicy('No cambia 2 mg', normalized).query,
+      'No cambia 2 mg fuentes documentaci\u00f3n datos'
+    )
+  })
+}
+test('2.4.2: factual frente a declaracion del mismo tema, fuentes primarias conservadas', async () => {
+  const claim = 'La institucion anuncio un descubrimiento'
+  const sources = [
+    candidate(
+      'https://instagram.com/p/primary',
+      'Log In\nAnuncio original',
+      0.9
+    ),
+    candidate('https://example.org/summary', 'Resumen', 0.88),
+  ]
+  for (const original of [true, false, null]) {
+    const f = fixture(async () => ({
+      ok: true,
+      json: async () => ({ results: sources }),
+    }))
+    const selected = await f
+      .load('lib/tavily.js')
+      .searchSources(claim, undefined, {
+        category: 'science',
+        requiresOriginalSource: original,
+      })
+    assert.equal(f.requests.length, 1)
+    const query = JSON.parse(f.requests[0].options.body).query
+    assert.equal(
+      query,
+      claim +
+        ' ' +
+        (original === true
+          ? 'publicaci\u00f3n declaraci\u00f3n original'
+          : original === false
+            ? 'estudios datos'
+            : 'fuentes documentaci\u00f3n datos')
+    )
+    assert.equal(
+      selected[0].url,
+      original === true ? sources[0].url : sources[1].url
+    )
+    const primary = selected.find((s) => s.url === sources[0].url)
+    assert.equal(
+      preparation.prepareEvidenceFragment(primary, claim),
+      'Anuncio original'
+    )
+  }
+})
+test('2.4.2: contrato antiguo sigue valido y campos base siguen estrictos', () => {
+  assert.deepEqual(
+    validateExtraction({ claim: 'Afirmacion', isLikelySatire: false }),
+    {
+      claim: 'Afirmacion',
+      isLikelySatire: false,
+      category: 'general',
+      requiresOriginalSource: null,
+    }
+  )
+  for (const value of [
+    { claim: 42, isLikelySatire: false },
+    { claim: 'A', isLikelySatire: 'false' },
+    null,
+  ])
+    assert.throws(
+      () => validateExtraction(value),
+      (error) => error.code === 'INVALID_RESPONSE'
+    )
 })

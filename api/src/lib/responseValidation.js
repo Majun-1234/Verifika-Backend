@@ -1,3 +1,4 @@
+const { normalizeClassification } = require('./searchPolicy')
 const { ProviderError } = require('./providerHttp')
 const isObject = (value) =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -28,7 +29,7 @@ function validateExtraction(value) {
       isText(value.claim) &&
       typeof value.isLikelySatire === 'boolean'
   )
-  return value
+  return { ...value, ...normalizeClassification(value) }
 }
 function validateAnalysis(value) {
   requireValid(

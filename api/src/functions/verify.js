@@ -1,3 +1,4 @@
+const { hasUsableEvidence } = require('../lib/evidencePreparation')
 const {
   createDeadline,
   safeErrorCode,
@@ -39,7 +40,7 @@ function buildResponsePayload(sources, analysis) {
     }
   }
 
-  return {
+  const payload = {
     verdict: analysis.verdict,
     confidence: analysis.confidence,
     explanation: analysis.explanation,
@@ -51,6 +52,7 @@ function buildResponsePayload(sources, analysis) {
       stance: stanceByUrl.get(s.url) ?? 'context',
     })),
   }
+  return payload
 }
 
 app.http('verify', {
@@ -92,22 +94,19 @@ app.http('verify', {
     try {
       // 1) Identificar la afirmación puntual a verificar (US04) — evita que se
       //    diluya en posts largos con mucho contexto alrededor de un solo dato.
-      const { claim, isLikelySatire } = await extractClaim(
-        text,
-        deadline.signal
-      )
+      const { claim, isLikelySatire, category, requiresOriginalSource } =
+        await extractClaim(text, deadline.signal)
 
       // 2) Buscar fuentes sobre esa afirmación específica, no sobre el post entero.
       operation = 'search'
       deadline.signal.throwIfAborted()
-      const sources = await searchSources(claim, deadline.signal)
+      const sources = await searchSources(claim, deadline.signal, {
+        category,
+        requiresOriginalSource,
+      })
 
       // Comprobar el mismo fragmento que recibe Gemini; no mide calidad ni veracidad.
-      const hasUsableContent = sources.some(
-        (source) =>
-          typeof source.content === 'string' &&
-          source.content.slice(0, 800).trim().length > 0
-      )
+      const hasUsableContent = hasUsableEvidence(sources, claim)
       if (!hasUsableContent) {
         return {
           status: 200,
@@ -134,7 +133,10 @@ app.http('verify', {
         deadline.signal
       )
 
-      return { status: 200, jsonBody: buildResponsePayload(sources, analysis) }
+      return {
+        status: 200,
+        jsonBody: buildResponsePayload(sources, analysis),
+      }
     } catch (err) {
       context.error('verify_failed', { operation, code: safeErrorCode(err) })
       return {
