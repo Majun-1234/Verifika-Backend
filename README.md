@@ -292,3 +292,11 @@ La etapa `Package` permanece sin cambios. El empaquetador sigue leyendo únicame
 `api/` desde Git, usando su propio lockfile y sus restricciones de instalación
 y plataforma. Las herramientas de desarrollo de la raíz no forman parte del paquete.
 La construcción del ZIP es una operación separada: su `npm ci` puede descargar dependencias.
+
+
+## Proteccion temporal de la demostracion
+
+El endpoint exige Bearer, configuracion habilitada y vigente, y reserva atomica de
+cuota persistente antes de llamar a proveedores. Sin configuracion queda cerrado.
+Ver [configuracion, revocacion y recuperacion](docs/demo-access.md).
+Esta fase no esta desplegada; el artefacto #40 no contiene esta proteccion.

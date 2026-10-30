@@ -39,6 +39,14 @@ function fixture(
         return fetchImpl(url, options, requests.length)
       },
       require: (name) => {
+        // La proteccion real se prueba por separado en demo-access.test.cjs.
+        if (name === '../lib/demoAccess')
+          return {
+            authorizeDemo: () => ({}),
+            reserveDemo: async () => ({}),
+            finishDemo: async () => {},
+            demoErrorResponse: () => ({ status: 503 }),
+          }
         if (name === '@azure/functions')
           return {
             app: {

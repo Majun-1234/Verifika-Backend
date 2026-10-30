@@ -48,6 +48,12 @@ function fixture(failAt) {
       return result
     }
   const modules = {
+    '../lib/demoAccess': {
+      authorizeDemo: () => ({}),
+      reserveDemo: async () => ({}),
+      finishDemo: async () => {},
+      demoErrorResponse: () => ({ status: 503 }),
+    },
     '../lib/evidencePreparation': require('../api/src/lib/evidencePreparation'),
     '../lib/providerHttp': require('../api/src/lib/providerHttp'),
     '@azure/functions': {

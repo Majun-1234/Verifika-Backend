@@ -1,3 +1,9 @@
+const {
+  authorizeDemo,
+  reserveDemo,
+  finishDemo,
+  demoErrorResponse,
+} = require('../lib/demoAccess')
 const { hasUsableEvidence } = require('../lib/evidencePreparation')
 const {
   createDeadline,
@@ -60,6 +66,12 @@ app.http('verify', {
   authLevel: 'anonymous',
   route: 'verify',
   handler: async (request, context) => {
+    let demoConfig
+    try {
+      demoConfig = authorizeDemo(request)
+    } catch (error) {
+      return demoErrorResponse(error)
+    }
     let body
     try {
       body = await request.json()
@@ -89,6 +101,12 @@ app.http('verify', {
       }
     }
 
+    let reservation
+    try {
+      reservation = await reserveDemo(demoConfig)
+    } catch (error) {
+      return demoErrorResponse(error)
+    }
     const deadline = createDeadline(OPERATION_TIMEOUT_MS)
     let operation = 'extract'
     try {
@@ -148,6 +166,11 @@ app.http('verify', {
       }
     } finally {
       deadline.dispose()
+      try {
+        await finishDemo(reservation)
+      } catch {
+        context.error('demo_control_release_failed')
+      }
     }
   },
 })
