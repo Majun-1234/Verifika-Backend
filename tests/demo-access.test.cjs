@@ -9,6 +9,7 @@ const access = require('../api/src/lib/demoAccess')
 const token = 'A'.repeat(43)
 const env = {
   VERIFIKA_DEMO_ENABLED: '1',
+  VERIFIKA_DEMO_QUOTA_AUTH_MODE: 'sas',
   VERIFIKA_DEMO_TOKEN_SHA256: createHash('sha256').update(token).digest('hex'),
   VERIFIKA_DEMO_EXPIRES_UTC: '2035-01-01T00:00:00Z',
   VERIFIKA_DEMO_QUOTA_BLOB_URL:
@@ -58,7 +59,12 @@ function store(initial = {}) {
     },
   }
 }
-function handler(settings = env, storage = store(), failAt) {
+function handler(
+  settings = env,
+  storage = store(),
+  failAt,
+  implementation = access
+) {
   let registered
   const calls = []
   const errors = []
@@ -71,12 +77,12 @@ function handler(settings = env, storage = store(), failAt) {
       },
     },
     '../lib/demoAccess': {
-      ...access,
-      authorizeDemo: (req) => access.authorizeDemo(req, settings, now),
+      ...implementation,
+      authorizeDemo: (req) => implementation.authorizeDemo(req, settings, now),
       reserveDemo: (cfg) =>
-        access.reserveDemo(cfg, storage.fetchImpl, () => now),
+        implementation.reserveDemo(cfg, storage.fetchImpl, () => now),
       finishDemo: (reservation) =>
-        access.finishDemo(reservation, storage.fetchImpl),
+        implementation.finishDemo(reservation, storage.fetchImpl),
     },
     '../lib/providerHttp': require('../api/src/lib/providerHttp'),
     '../lib/evidencePreparation': require('../api/src/lib/evidencePreparation'),
@@ -411,4 +417,122 @@ test('demo: Development no introduce bypass anonimo', async () => {
   })
   assert.equal((await h.run(request(null))).status, 503)
   assert.equal(h.calls.length, 0)
+})
+
+function identityAccess(getAuthorization) {
+  const module = { exports: {} }
+  vm.runInNewContext(
+    fs.readFileSync(
+      path.join(__dirname, '../api/src/lib/demoAccess.js'),
+      'utf8'
+    ),
+    {
+      module,
+      URL,
+      URLSearchParams,
+      Buffer,
+      AbortSignal,
+      require: (name) => {
+        if (name === 'node:crypto') return require(name)
+        assert.equal(name, './quotaIdentity')
+        return { quotaAuthorization: getAuthorization }
+      },
+    }
+  )
+  return module.exports
+}
+const miEnv = { ...env, VERIFIKA_DEMO_QUOTA_AUTH_MODE: 'managed-identity' }
+for (const mode of [undefined, '', 'unknown', 'Managed-Identity']) {
+  test('quota: modo ausente o invalido cierra acceso: ' + mode, () => {
+    assert.throws(() =>
+      access.authorizeDemo(
+        request(),
+        {
+          ...env,
+          VERIFIKA_DEMO_QUOTA_AUTH_MODE: mode,
+        },
+        now
+      )
+    )
+  })
+}
+test('quota: MI ignora SAS residual, preserva contrato y libera reserva', async () => {
+  let authCalls = 0
+  const implementation = identityAccess(async (signal) => {
+    assert.ok(signal instanceof AbortSignal)
+    authCalls++
+    return 'Bearer SYNTHETIC_IDENTITY'
+  })
+  const s = store()
+  const storage = {
+    fetchImpl: async (url, options) => {
+      assert.equal(new URL(url).search, '')
+      assert.equal(options.headers.Authorization, 'Bearer SYNTHETIC_IDENTITY')
+      return s.fetchImpl(url, options)
+    },
+  }
+  const h = handler(
+    { ...miEnv, VERIFIKA_DEMO_QUOTA_SAS: 'INVALID_UNUSED' },
+    storage,
+    undefined,
+    implementation
+  )
+  const response = await h.run()
+  assert.equal(response.status, 200)
+  assert.deepEqual(h.calls, ['extract', 'search', 'analyze'])
+  assert.equal(s.state.used, 1)
+  assert.equal(s.state.active, null)
+  assert.equal(authCalls, 4)
+  assert.equal(JSON.stringify(response).includes('SYNTHETIC_IDENTITY'), false)
+})
+test('quota: fallo MI no recurre a SAS ni llama Storage o proveedores', async () => {
+  const implementation = identityAccess(async () => {
+    throw new Error('SECRET_CANARY')
+  })
+  const s = store()
+  const h = handler(miEnv, s, undefined, implementation)
+  const response = await h.run()
+  assert.equal(response.status, 503)
+  assert.equal(s.calls.length, 0)
+  assert.equal(h.calls.length, 0)
+  assert.equal(h.errors.length, 0)
+  assert.equal(JSON.stringify(response).includes('SECRET_CANARY'), false)
+})
+for (const status of [401, 403, 404, 500]) {
+  test('quota: error Storage con MI saneado ' + status, async () => {
+    const implementation = identityAccess(async () => 'Bearer SYNTHETIC')
+    const h = handler(
+      miEnv,
+      { fetchImpl: async () => new Response('SECRET_CANARY', { status }) },
+      undefined,
+      implementation
+    )
+    const response = await h.run()
+    assert.equal(response.status, 503)
+    assert.equal(h.calls.length, 0)
+    assert.equal(JSON.stringify(response).includes('SECRET_CANARY'), false)
+  })
+}
+test('quota: CAS con MI conserva exclusividad entre handlers', async () => {
+  const implementation = identityAccess(async () => 'Bearer SYNTHETIC')
+  const s = store({ limit: 1 })
+  const handlers = Array.from({ length: 20 }, () =>
+    handler(miEnv, s, undefined, implementation)
+  )
+  const responses = await Promise.all(handlers.map((h) => h.run()))
+  assert.equal(responses.filter((r) => r.status === 200).length, 1)
+  assert.equal(responses.filter((r) => r.status === 429).length, 19)
+  assert.equal(
+    handlers.reduce((n, h) => n + h.calls.length, 0),
+    3
+  )
+  assert.equal(s.state.used, 1)
+  assert.equal(s.state.active, null)
+})
+test('quota: SAS explicito no solicita identidad', async () => {
+  const implementation = identityAccess(() => assert.fail('No MI'))
+  const s = store()
+  const h = handler(env, s, undefined, implementation)
+  assert.equal((await h.run()).status, 200)
+  assert.ok(s.calls.every((c) => !c.headers.Authorization))
 })

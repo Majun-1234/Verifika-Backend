@@ -98,7 +98,37 @@ function validateLock(lock) {
     )
   }
 }
+// Herramienta CLI de decodificacion de logs, no runtime. Revisada en 5.27.0.
+// No permitir scripts globalmente ni eliminar archivos de node_modules instalado.
+const MSAL_AUXILIARY = new Set([
+  'node_modules/@azure/msal-browser/scripts/README.md',
+  'node_modules/@azure/msal-browser/scripts/decode-logs.cjs',
+])
+// Ejemplos JSDoc PEM con cuerpo "..."; archivos de fuente/tipos, no runtime.
+// Mantener todos los demas archivos y revisar de nuevo al actualizar MSAL Node.
+const MSAL_NODE_DOCUMENTARY = new Set([
+  'node_modules/@azure/msal-node/src/config/Configuration.ts',
+  'node_modules/@azure/msal-node/types/config/Configuration.d.ts',
+])
+function omitReviewedAuxiliary(entries, lock) {
+  if (entries.some((entry) => MSAL_AUXILIARY.has(entry.name)))
+    check(
+      lock.packages['node_modules/@azure/msal-browser']?.version === '5.27.0',
+      'MSAL_AUXILIARY_REQUIRES_REVIEW'
+    )
+  if (entries.some((entry) => MSAL_NODE_DOCUMENTARY.has(entry.name)))
+    check(
+      lock.packages['node_modules/@azure/msal-node']?.version === '7.1.2',
+      'MSAL_NODE_DOCUMENTARY_REQUIRES_REVIEW'
+    )
+  return entries.filter(
+    (entry) =>
+      !MSAL_AUXILIARY.has(entry.name) && !MSAL_NODE_DOCUMENTARY.has(entry.name)
+  )
+}
 function allowed(name) {
+  if (name === 'node_modules/.bin' || name.startsWith('node_modules/.bin/'))
+    return false
   const parts = name.split('/')
   if (
     parts.some((p) =>
@@ -305,8 +335,11 @@ function build() {
     [npm, 'ls', '--omit=dev', '--all', '--json', ...config],
     { cwd: stage, env }
   )
-  let entries = walk(stage).filter(
-    (e) => e.name !== 'node_modules/.package-lock.json'
+  let entries = omitReviewedAuxiliary(
+    walk(stage, '', { omitNpmBin: true }).filter(
+      (e) => e.name !== 'node_modules/.package-lock.json'
+    ),
+    lock
   )
   inspect(entries)
   for (const original of source) {
@@ -425,6 +458,8 @@ module.exports = {
   cleanEnv,
   validateLock,
   allowed,
+  omitReviewedAuxiliary,
+  loadCheck,
   inspect,
   metadata,
   verify,

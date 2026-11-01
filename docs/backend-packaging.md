@@ -174,3 +174,64 @@ para sustituir la validación automática de esta PR.
 
 Referencia de la tarea:
 https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/use-node-v1?view=azure-pipelines
+
+## Exclusiones puntuales de Azure Identity
+
+@azure/identity 4.14.1 incorpora @azure/msal-browser 5.27.0. Su paquete npm
+incluye scripts/README.md y scripts/decode-logs.cjs por su campo files.
+Son documentacion y una CLI manual de decodificacion de logs, invocada por
+npm run decode-logs; no son entradas main/exports ni scripts de instalacion.
+La inspeccion de lib/dist/src no encontro imports ni referencias a esos archivos.
+
+El empaquetador omite exclusivamente esas dos rutas completas bajo
+node_modules/@azure/msal-browser, antes de inspeccionar el paquete. La exclusion
+exige version 5.27.0 en el lockfile; un cambio de version requiere nueva revision.
+No se alteran node_modules instalados ni se permiten otras carpetas scripts.
+Las entradas runtime, manifiestos y dependencias del SDK se conservan.
+
+Una prueba genera un ZIP del arbol de trabajo con dependencias reales, verifica
+su contenido y hashes, extrae fuera del repositorio y carga Azure Functions,
+ManagedIdentityCredential y los modulos del backend con red bloqueada.
+La resolucion de modulos externos esta prohibida; quitar Identity de la copia
+extraida debe hacer fallar la carga. No solicita tokens ni invoca el handler.
+Este ZIP temporal de prueba no es un artefacto de despliegue: la compilacion
+oficial sigue exigiendo api limpio y obtiene su fuente desde el commit Git.
+
+### Documentacion MSAL Node 7.1.2
+
+Se omiten tambien, por ruta exacta y version verificada:
+- node_modules/@azure/msal-node/src/config/Configuration.ts
+- node_modules/@azure/msal-node/types/config/Configuration.d.ts
+
+Ambos incluyen en JSDoc delimitadores PEM con solo tres puntos como contenido,
+no credenciales. El detector preventivo rechaza el marcador sin interpretar
+comentarios; se conserva sin excepciones. npm distribuye src/types mediante
+files y el empaquetador recorre todas las dependencias, por eso los encontraba.
+Son fuente TypeScript y declaraciones de tipos; no forman parte del runtime
+CommonJS (lib/msal-node.cjs) ni de la entrada ESM (dist/index.mjs).
+La busqueda en runtime no encontro referencias a esos dos archivos.
+
+No se eliminan globalmente src, types ni archivos TypeScript: otros paquetes
+pueden necesitarlos. El cambio solo afecta la seleccion de entradas del ZIP,
+no los archivos instalados. Un cambio de version exige nueva revision.
+Las pruebas conservan el rechazo de PEM en runtime y documentos no excluidos.
+La carga aislada verifica el SDK real y los modulos del backend, pero no
+acredita obtencion real de tokens ni permisos RBAC de Azure.
+
+
+### Lanzadores generados por npm
+
+El recorrido de produccion omite exclusivamente el directorio raiz
+node_modules/.bin: npm lo genera a partir del campo bin de los paquetes
+(shims en Windows, enlaces en Unix). No es una dependencia del lockfile.
+El backend carga modulos JavaScript y no ejecuta esos lanzadores; Azure
+Functions carga src/functions/*.js sin ejecutar npm start.
+Se conservan los paquetes completos, incluidos index.js, cli.js y bin/*.js.
+No se excluyen directorios bin de paquetes ni se modifica la instalacion local.
+La omision ocurre antes de recorrer los enlaces de .bin; los enlaces fuera
+de ese directorio siguen rechazados, al igual que un .bin que sea un enlace.
+La inspeccion de un ZIP rechaza .bin si aparece. Secretos, integridad,
+versiones y presencia de todas las dependencias del lockfile siguen validados.
+La prueba del ZIP real extraido exige carga sin dependencias externas ni red.
+Si se introduce en el futuro una llamada a CLI desde el backend, esta decision
+requiere revision; no habilitar lanzadores globalmente.

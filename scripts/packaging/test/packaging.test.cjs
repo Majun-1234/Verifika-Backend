@@ -257,3 +257,215 @@ test('scripts de instalacion en paquete instalado requieren revision', () => {
   )
   assert.throws(() => pkg.inspect(entries), /INSTALL_SCRIPTS_REQUIRE_REVIEW/)
 })
+
+test('omite solo dos auxiliares MSAL revisados y conserva runtime', () => {
+  const paths = [
+    'node_modules/@azure/msal-browser/scripts/README.md',
+    'node_modules/@azure/msal-browser/scripts/decode-logs.cjs',
+    'node_modules/@azure/msal-browser/lib/msal-browser.cjs',
+    'node_modules/@azure/msal-browser/scripts/other.cjs',
+    'node_modules/other/scripts/decode-logs.cjs',
+  ]
+  const entries = paths.map((name) => ({ name, data: Buffer.alloc(0) }))
+  const lock = {
+    packages: { 'node_modules/@azure/msal-browser': { version: '5.27.0' } },
+  }
+  const kept = pkg.omitReviewedAuxiliary(entries, lock)
+  assert.deepEqual(
+    kept.map((e) => e.name),
+    paths.slice(2)
+  )
+  assert.equal(pkg.allowed(paths[3]), false)
+  assert.equal(pkg.allowed(paths[4]), false)
+  assert.equal(pkg.allowed(paths[0]), false)
+  assert.throws(
+    () => pkg.omitReviewedAuxiliary(entries, { packages: {} }),
+    /MSAL_AUXILIARY_REQUIRES_REVIEW/
+  )
+})
+
+test('paquete real extraido carga identidad sin node_modules externos ni red', (t) => {
+  const parent = scratch(t)
+  let entries = ['host.json', 'package.json', 'package-lock.json'].map(
+    (name) => ({
+      name,
+      data: fs.readFileSync(path.join(ROOT, 'api', name)),
+    })
+  )
+  for (const dir of ['src', 'node_modules'])
+    entries.push(
+      ...zip
+        .walk(path.join(ROOT, 'api', dir), dir + '/', { omitNpmBin: true })
+        .filter((e) => e.name !== 'node_modules/.package-lock.json')
+    )
+  const lock = JSON.parse(
+    entries.find((e) => e.name === 'package-lock.json').data
+  )
+  entries = zip.canonical(pkg.omitReviewedAuxiliary(entries, lock))
+  pkg.inspect(entries)
+  const a = artifact(entries)
+  fs.writeFileSync(path.join(parent, 'verifika-backend.zip'), a.bytes, {
+    flag: 'wx',
+  })
+  pkg.verify(a.bytes, a.manifest)
+  const extracted = zip.extract(a.bytes, parent)
+  assert.deepEqual(pkg.metadata(zip.walk(extracted)), pkg.metadata(entries))
+  assert.equal(
+    fs.existsSync(
+      path.join(
+        extracted,
+        'node_modules/@azure/msal-browser/scripts/decode-logs.cjs'
+      )
+    ),
+    false
+  )
+  for (const name of [
+    'node_modules/@azure/msal-browser/scripts/README.md',
+    'node_modules/@azure/msal-node/src/config/Configuration.ts',
+    'node_modules/@azure/msal-node/types/config/Configuration.d.ts',
+  ])
+    assert.equal(fs.existsSync(path.join(extracted, name)), false)
+  assert.equal(fs.existsSync(path.join(extracted, 'node_modules/.bin')), false)
+  pkg.loadCheck(extracted, pkg.cleanEnv(parent))
+  // Demuestra que no puede usar la dependencia instalada en el repositorio.
+  const dependency = path.join(extracted, 'node_modules/@azure/identity')
+  assert.ok(dependency.startsWith(extracted + path.sep))
+  fs.renameSync(dependency, dependency + '-unavailable')
+  assert.throws(
+    () => pkg.loadCheck(extracted, pkg.cleanEnv(parent)),
+    /SUBPROCESS_FAILED/
+  )
+})
+
+test('omite solo los dos documentos MSAL Node 7.1.2 sin excluir runtime ni otros tipos', () => {
+  const paths = [
+    'node_modules/@azure/msal-node/src/config/Configuration.ts',
+    'node_modules/@azure/msal-node/types/config/Configuration.d.ts',
+    'node_modules/@azure/msal-node/lib/msal-node.cjs',
+    'node_modules/@azure/msal-node/dist/config/Configuration.mjs',
+    'node_modules/@azure/msal-node/types/index.d.ts',
+    'node_modules/other/src/config/Configuration.ts',
+  ]
+  const entries = paths.map((name) => ({ name, data: Buffer.alloc(0) }))
+  const lock = {
+    packages: { 'node_modules/@azure/msal-node': { version: '7.1.2' } },
+  }
+  assert.deepEqual(
+    pkg.omitReviewedAuxiliary(entries, lock).map((e) => e.name),
+    paths.slice(2)
+  )
+  for (const version of [undefined, '7.1.3'])
+    assert.throws(
+      () =>
+        pkg.omitReviewedAuxiliary(entries, {
+          packages: {
+            'node_modules/@azure/msal-node': { version },
+          },
+        }),
+      /MSAL_NODE_DOCUMENTARY_REQUIRES_REVIEW/
+    )
+})
+test('el detector sigue rechazando marcadores PEM en runtime y documentos no excluidos', () => {
+  for (const name of [
+    'node_modules/@azure/msal-node/lib/msal-node.cjs',
+    'node_modules/@azure/msal-node/types/index.d.ts',
+    'node_modules/other/README.md',
+  ]) {
+    const entries = [
+      ...fixture(),
+      {
+        name,
+        data: Buffer.from(
+          '-----BEGIN PRIVATE KEY-----...-----END PRIVATE KEY-----'
+        ),
+      },
+    ]
+    assert.throws(
+      () => pkg.inspect(pkg.omitReviewedAuxiliary(entries, { packages: {} })),
+      /SENSITIVE_CONTENT/
+    )
+  }
+})
+
+test('omite solo lanzadores npm y conserva modulos y CLI de paquetes', (t) => {
+  const root = scratch(t)
+  const files = [
+    'node_modules/.bin/semver',
+    'node_modules/.bin/semver.cmd',
+    'node_modules/.bin/semver.ps1',
+    'node_modules/semver/bin/semver.js',
+    'node_modules/semver/index.js',
+    'node_modules/is-docker/index.js',
+    'node_modules/is-docker/cli.js',
+    'node_modules/is-inside-container/index.js',
+    'node_modules/is-inside-container/cli.js',
+    'node_modules/pkg/.bin/internal.js',
+    'node_modules/.binary/index.js',
+  ]
+  for (const name of files) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
+    fs.writeFileSync(path.join(root, name), 'fixture')
+  }
+  assert.equal(zip.walk(root).length, files.length)
+  assert.deepEqual(
+    zip
+      .walk(root, '', { omitNpmBin: true })
+      .map((e) => e.name)
+      .sort(),
+    files.slice(3).sort()
+  )
+  assert.equal(fs.existsSync(path.join(root, files[0])), true)
+})
+
+test('exclusion npm no relaja rechazo de enlaces fuera de lanzadores', (t) => {
+  const root = scratch(t)
+  fs.mkdirSync(path.join(root, 'node_modules/.bin'), { recursive: true })
+  const target = path.join(root, 'target')
+  fs.mkdirSync(target)
+  fs.writeFileSync(path.join(target, 'index.js'), 'fixture')
+  fs.writeFileSync(path.join(root, 'node_modules/runtime.js'), 'fixture')
+  const kind = process.platform === 'win32' ? 'junction' : 'dir'
+  fs.symlinkSync(target, path.join(root, 'node_modules/.bin/generated'), kind)
+  assert.deepEqual(
+    zip.walk(root, '', { omitNpmBin: true }).map((e) => e.name),
+    ['node_modules/runtime.js', 'target/index.js']
+  )
+  assert.throws(() => zip.walk(root), /SYMLINK_FORBIDDEN/)
+  fs.symlinkSync(target, path.join(root, 'node_modules/unsafe'), kind)
+  assert.throws(
+    () => zip.walk(root, '', { omitNpmBin: true }),
+    /SYMLINK_FORBIDDEN/
+  )
+})
+
+test('inspeccion rechaza lanzadores y mantiene control de dependencias reales', () => {
+  assert.throws(
+    () =>
+      pkg.inspect([
+        ...fixture(),
+        {
+          name: 'node_modules/.bin/semver.cmd',
+          data: Buffer.from('fixture'),
+        },
+      ]),
+    /FORBIDDEN_CONTENT/
+  )
+  const entries = fixture()
+  const dependency = 'node_modules/semver/package.json'
+  assert.ok(entries.some((e) => e.name === dependency))
+  assert.throws(
+    () => pkg.inspect(entries.filter((e) => e.name !== dependency)),
+    /DEPENDENCY_MISSING/
+  )
+  assert.throws(
+    () =>
+      pkg.inspect([
+        ...entries,
+        {
+          name: 'node_modules/unlocked/bin/tool.js',
+          data: Buffer.alloc(0),
+        },
+      ]),
+    /UNLOCKED_DEPENDENCY/
+  )
+})

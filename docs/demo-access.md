@@ -34,6 +34,7 @@ un token debil de ataques por diccionario. El token no se guarda ni registra.
 | VERIFIKA_DEMO_TOKEN_SHA256 | Hash hexadecimal SHA-256 de 64 caracteres del token. Nunca el token original. |
 | VERIFIKA_DEMO_EXPIRES_UTC | UTC canonico `YYYY-MM-DDTHH:mm:ssZ`; fecha valida y futura. |
 | VERIFIKA_DEMO_QUOTA_BLOB_URL | HTTPS sin query, credenciales ni puerto: cuenta Azure Blob y ruta exclusiva `/verifika-demo-control/quota.json`. No usar tfstate ni despliegues. |
+| VERIFIKA_DEMO_QUOTA_AUTH_MODE | Obligatorio: `managed-identity` o `sas`. Ausente/invalido cierra el acceso; no hay fallback. |
 | VERIFIKA_DEMO_QUOTA_SAS | SAS privado limitado a ese blob: `sr=b`, `sp=rw`, `spr=https`, expiracion y firma. Solo servidor. |
 
 Las claves Gemini/Tavily permanecen exclusivamente en los ajustes existentes.
@@ -138,3 +139,48 @@ El codigo no introduce telemetria de URLs, tokens, cuerpos ni excepciones Storag
 
 Referencias: https://learn.microsoft.com/en-us/azure/storage/blobs/concurrency-manage
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-blob
+## Migracion de cuota a identidad administrada (cambio local pendiente de despliegue)
+
+No cambia el Bearer de usuario, su expiracion, el contrato HTTP ni el estado del
+blob. `VERIFIKA_DEMO_QUOTA_AUTH_MODE` debe configurarse explicitamente:
+- `managed-identity`: identidad asignada por el sistema de la Function App.
+  Ignora por completo el ajuste SAS, incluso si sigue presente.
+- `sas`: compatibilidad anterior, con las mismas restricciones de firma,
+  alcance, permisos y expiracion. No intenta obtener identidad.
+- Ausente o cualquier otro valor: rechazo seguro 503 para una solicitud con
+  Bearer valido. No deduce el modo de las credenciales disponibles.
+
+Se utiliza @azure/identity 4.14.1, ManagedIdentityCredential, sin
+DefaultAzureCredential, Azure CLI ni seleccion de identidad de usuario.
+El SDK administra su cache y renovacion; cada operacion solicita un token para
+https://storage.azure.com/.default. No se persisten tokens en archivos.
+GET/PUT mantienen If-Match, los codigos HTTP y la reserva existente.
+El plazo de cinco segundos incluye la obtencion del token y la peticion Blob.
+No hay fallback SAS, reintentos de escritura ni recuperacion automatica.
+Los errores del SDK se convierten en rechazo generico y nunca se registran.
+No habilitar logging de soporte inseguro ni registrar Authorization.
+
+### Aplicacion posterior, con autorizacion separada
+
+1. Mantener ambos interruptores cerrados y confirmar ausencia de operacion activa.
+2. Confirmar identidad asignada por el sistema y Storage Blob Data Contributor
+   exclusivamente en verifika-demo-control (configuracion indicada por el propietario,
+   no revalidada contra Azure durante esta implementacion).
+3. Antes de desplegar el nuevo codigo, elegir explicitamente
+   VERIFIKA_DEMO_QUOTA_AUTH_MODE=managed-identity. Mantener la URL HTTPS sin query
+   y todos los ajustes de Bearer/expiracion existentes. No cambiar used, limit o active.
+   Alternativa temporal: configurar sas y conservar un SAS vigente.
+4. Desplegar el artefacto validado en una fase autorizada. Verificar primero
+   identidad y lectura del blob deshabilitado, sin invocar proveedores.
+   Las pruebas unitarias no acreditan conectividad ni permisos reales.
+5. Autorizar por separado la prueba de escritura condicional del mismo estado;
+   nunca resetear la cuota para probar la migracion. Despues retirar el SAS del
+   entorno solo cuando se autorice y se haya validado MI.
+6. Si falla MI, permanecer cerrado y diagnosticar RBAC/conectividad. Solo un cambio
+   explicito a sas permite volver a esa modalidad; no sucede automaticamente.
+
+La identidad del host/deployment y sus ajustes Storage no se modifican.
+En desarrollo fuera de Azure no existe la identidad de la Function App:
+usar pruebas simuladas o modo sas explicitamente, nunca un bypass anonimo.
+La interrupcion despues del PUT puede seguir dejando una reserva pendiente;
+se conserva el procedimiento manual de recuperacion documentado arriba.

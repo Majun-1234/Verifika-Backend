@@ -129,7 +129,7 @@ function decode(zip) {
   check(encode(entries).equals(zip), 'NON_CANONICAL_ZIP')
   return entries
 }
-function walk(root, prefix = '') {
+function walk(root, prefix = '', { omitNpmBin = false } = {}) {
   check(
     fs.lstatSync(root).isDirectory() && !fs.lstatSync(root).isSymbolicLink(),
     'UNSAFE_DIRECTORY'
@@ -140,8 +140,12 @@ function walk(root, prefix = '') {
     const file = path.join(root, name)
     const stat = fs.lstatSync(file)
     check(!stat.isSymbolicLink(), 'SYMLINK_FORBIDDEN')
-    if (stat.isDirectory()) entries.push(...walk(file, relative + '/'))
-    else {
+    if (stat.isDirectory()) {
+      // npm genera shims Windows o enlaces Unix aqui; no son modulos runtime.
+      // Omitir antes de recorrer sus enlaces, sin aceptar enlaces en otros sitios.
+      if (omitNpmBin && relative === 'node_modules/.bin') continue
+      entries.push(...walk(file, relative + '/', { omitNpmBin }))
+    } else {
       check(stat.isFile() && stat.nlink === 1, 'UNSAFE_FILE')
       entries.push({ name: relative, data: fs.readFileSync(file) })
     }

@@ -1,3 +1,4 @@
+const { quotaAuthorization } = require('./quotaIdentity')
 const { createHash, timingSafeEqual, randomUUID } = require('node:crypto')
 
 class DemoAccessError extends Error {
@@ -49,6 +50,10 @@ function authorizeDemo(request, env = process.env, now = Date.now()) {
       url.pathname !== '/verifika-demo-control/quota.json'
     )
       reject()
+    const authMode = env.VERIFIKA_DEMO_QUOTA_AUTH_MODE
+    if (authMode === 'managed-identity')
+      return { url: url.href, expires, authMode }
+    if (authMode !== 'sas') reject()
     const sas = new URLSearchParams(env.VERIFIKA_DEMO_QUOTA_SAS)
     if (
       !sas.get('sig') ||
@@ -60,7 +65,7 @@ function authorizeDemo(request, env = process.env, now = Date.now()) {
     )
       reject()
     url.search = sas.toString()
-    return { url: url.href, expires }
+    return { url: url.href, expires, authMode }
   } catch {
     reject()
   }
@@ -86,11 +91,21 @@ function validState(state) {
 // REST acotado: sin SDK, reintentos, creacion automatica ni mensajes del almacenamiento.
 async function controlRequest(config, options, fetchImpl) {
   try {
+    const signal = AbortSignal.timeout(5000)
+    let authorization
+    if (config.authMode === 'managed-identity')
+      authorization = await quotaAuthorization(signal)
+    else if (config.authMode !== 'sas') reject()
+    signal.throwIfAborted()
     const response = await fetchImpl(config.url, {
       ...options,
       redirect: 'error',
-      signal: AbortSignal.timeout(5000),
-      headers: { 'x-ms-version': '2023-11-03', ...options.headers },
+      signal,
+      headers: {
+        'x-ms-version': '2023-11-03',
+        ...options.headers,
+        ...(authorization ? { Authorization: authorization } : {}),
+      },
     })
     if (options.method === 'GET') {
       if (response.status !== 200) {
