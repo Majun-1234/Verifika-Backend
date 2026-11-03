@@ -25,10 +25,16 @@ function utcDate(value) {
     : NaN
 }
 
+// null es el unico estado interno sin vencimiento. Otros valores invalidos cierran.
+function expired(expires, now) {
+  return expires !== null && (!Number.isFinite(expires) || now >= expires)
+}
+
 function authorizeDemo(request, env = process.env, now = Date.now()) {
   if (env.VERIFIKA_DEMO_ENABLED !== '1') reject()
-  const expires = utcDate(env.VERIFIKA_DEMO_EXPIRES_UTC)
-  if (!Number.isFinite(expires) || now >= expires) reject()
+  const value = env.VERIFIKA_DEMO_EXPIRES_UTC
+  const expires = value === undefined || value === '' ? null : utcDate(value)
+  if (expired(expires, now)) reject()
   const hash = env.VERIFIKA_DEMO_TOKEN_SHA256
   if (typeof hash !== 'string' || !/^[a-fA-F0-9]{64}$/.test(hash)) reject()
   const header = request.headers?.get('authorization')
@@ -152,7 +158,7 @@ async function reserveDemo(config, fetchImpl = fetch, now = Date.now) {
     { method: 'GET' },
     fetchImpl
   )
-  if (!state.enabled || now() >= config.expires) reject()
+  if (!state.enabled || expired(config.expires, now())) reject()
   if (state.active !== null || state.used >= state.limit) reject(429)
   const id = randomUUID()
   // El mismo CAS consume cuota y reserva exclusividad entre todas las instancias.
@@ -162,7 +168,7 @@ async function reserveDemo(config, fetchImpl = fetch, now = Date.now) {
     etag,
     fetchImpl
   )
-  if (now() >= config.expires) reject()
+  if (expired(config.expires, now())) reject()
   return { config, id }
 }
 async function finishDemo(reservation, fetchImpl = fetch) {

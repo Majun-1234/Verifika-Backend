@@ -163,7 +163,9 @@ for (const credential of [
     }
   )
 }
-for (const key of Object.keys(env)) {
+for (const key of Object.keys(env).filter(
+  (key) => key !== 'VERIFIKA_DEMO_EXPIRES_UTC'
+)) {
   test('demo: falta configuracion ' + key, async () => {
     const settings = { ...env }
     delete settings[key]
@@ -535,4 +537,133 @@ test('quota: SAS explicito no solicita identidad', async () => {
   const h = handler(env, s, undefined, implementation)
   assert.equal((await h.run()).status, 200)
   assert.ok(s.calls.every((c) => !c.headers.Authorization))
+})
+
+for (const value of [undefined, '']) {
+  test(
+    'demo: vencimiento opcional conserva contrato y cuota: ' + String(value),
+    async () => {
+      const settings = { ...env, VERIFIKA_DEMO_EXPIRES_UTC: value }
+      if (value === undefined) delete settings.VERIFIKA_DEMO_EXPIRES_UTC
+      const cfg = access.authorizeDemo(request(), settings, now)
+      assert.equal(cfg.expires, null)
+      const s = store()
+      const h = handler(settings, s)
+      const response = await h.run()
+      assert.equal(response.status, 200)
+      assert.deepEqual(h.calls, ['extract', 'search', 'analyze'])
+      assert.deepEqual(Object.keys(response.jsonBody).sort(), [
+        'confidence',
+        'evidence',
+        'explanation',
+        'sources',
+        'verdict',
+      ])
+      assert.equal(s.state.used, 1)
+      assert.equal(s.state.active, null)
+      assert.equal(s.calls.length, 4)
+      // No caduca por coercion de null a cero, ni al avanzar el reloj.
+      const reservation = await access.reserveDemo(cfg, s.fetchImpl, () =>
+        Date.parse('2040-01-01T00:00:00Z')
+      )
+      await access.finishDemo(reservation, s.fetchImpl)
+      assert.equal(s.state.used, 2)
+      assert.equal(s.state.active, null)
+    }
+  )
+}
+for (const value of [
+  ' ',
+  '\t',
+  null,
+  false,
+  0,
+  'invalid',
+  '2035-01-01T00:00:00.000Z',
+  '2035-01-01T00:00:00+00:00',
+  '2035-01-01T00:00:00Z ',
+]) {
+  test(
+    'demo: expiracion no vacia invalida cierra: ' + JSON.stringify(value),
+    async () => {
+      const s = store()
+      const h = handler({ ...env, VERIFIKA_DEMO_EXPIRES_UTC: value }, s)
+      const response = await h.run()
+      assert.equal(response.status, 503)
+      assert.deepEqual(response.jsonBody, {
+        error: 'Demostracion no disponible.',
+      })
+      assert.equal(response.headers['Cache-Control'], 'no-store')
+      assert.equal(s.calls.length, 0)
+      assert.equal(h.calls.length, 0)
+      assert.equal(h.errors.length, 0)
+    }
+  )
+}
+test('demo: fecha configurada conserva limite exacto antes y despues de autorizar', async () => {
+  const deadline = Date.parse(env.VERIFIKA_DEMO_EXPIRES_UTC)
+  const settings = { ...env, VERIFIKA_DEMO_QUOTA_AUTH_MODE: 'managed-identity' }
+  const cfg = access.authorizeDemo(request(), settings, deadline - 1)
+  assert.equal(cfg.expires, deadline)
+  for (const time of [deadline, deadline + 1]) {
+    assert.throws(() => access.authorizeDemo(request(), settings, time), {
+      status: 503,
+    })
+  }
+  // SAS simulado mantiene el aislamiento de red durante la reserva.
+  const s = store()
+  await assert.rejects(
+    access.reserveDemo(config(), s.fetchImpl, () => deadline),
+    { status: 503 }
+  )
+  assert.equal(s.calls.length, 1)
+  assert.equal(s.state.used, 0)
+  assert.equal(s.state.active, null)
+})
+test('demo: sin vencimiento conserva Bearer, interruptor y rotacion', async () => {
+  const settings = { ...env, VERIFIKA_DEMO_EXPIRES_UTC: '' }
+  const rotated = 'B'.repeat(43)
+  const rotatedSettings = {
+    ...settings,
+    VERIFIKA_DEMO_TOKEN_SHA256: createHash('sha256')
+      .update(rotated)
+      .digest('hex'),
+  }
+  assert.equal(
+    access.authorizeDemo(request(rotated), rotatedSettings, now).expires,
+    null
+  )
+  for (const [configuration, credential, status] of [
+    [settings, null, 401],
+    [rotatedSettings, token, 401],
+    [{ ...settings, VERIFIKA_DEMO_ENABLED: 'false' }, token, 503],
+    [{ ...settings, VERIFIKA_DEMO_TOKEN_SHA256: '' }, token, 503],
+  ]) {
+    const s = store()
+    const h = handler(configuration, s)
+    const req = request(credential)
+    req.json = () => assert.fail('No debe leer cuerpo')
+    assert.equal((await h.run(req)).status, status)
+    assert.equal(h.calls.length, 0)
+    assert.equal(s.calls.length, 0)
+  }
+})
+test('quota: sin vencimiento y con MI conserva CAS y contrato sin SAS', async () => {
+  const implementation = identityAccess(async () => 'Bearer SYNTHETIC')
+  const settings = { ...miEnv }
+  delete settings.VERIFIKA_DEMO_EXPIRES_UTC
+  delete settings.VERIFIKA_DEMO_QUOTA_SAS
+  const s = store({ limit: 1 })
+  const handlers = Array.from({ length: 20 }, () =>
+    handler(settings, s, undefined, implementation)
+  )
+  const responses = await Promise.all(handlers.map((h) => h.run()))
+  assert.equal(responses.filter((r) => r.status === 200).length, 1)
+  assert.equal(responses.filter((r) => r.status === 429).length, 19)
+  assert.equal(
+    handlers.reduce((n, h) => n + h.calls.length, 0),
+    3
+  )
+  assert.equal(s.state.used, 1)
+  assert.equal(s.state.active, null)
 })

@@ -32,7 +32,7 @@ un token debil de ataques por diccionario. El token no se guarda ni registra.
 | --- | --- |
 | VERIFIKA_DEMO_ENABLED | Exactamente `1` habilita; cualquier otro valor cierra. |
 | VERIFIKA_DEMO_TOKEN_SHA256 | Hash hexadecimal SHA-256 de 64 caracteres del token. Nunca el token original. |
-| VERIFIKA_DEMO_EXPIRES_UTC | UTC canonico `YYYY-MM-DDTHH:mm:ssZ`; fecha valida y futura. |
+| VERIFIKA_DEMO_EXPIRES_UTC | Opcional: ausente o exactamente vacia significa sin vencimiento. Si tiene valor, UTC canonico `YYYY-MM-DDTHH:mm:ssZ`, valido y futuro. |
 | VERIFIKA_DEMO_QUOTA_BLOB_URL | HTTPS sin query, credenciales ni puerto: cuenta Azure Blob y ruta exclusiva `/verifika-demo-control/quota.json`. No usar tfstate ni despliegues. |
 | VERIFIKA_DEMO_QUOTA_AUTH_MODE | Obligatorio: `managed-identity` o `sas`. Ausente/invalido cierra el acceso; no hay fallback. |
 | VERIFIKA_DEMO_QUOTA_SAS | SAS privado limitado a ese blob: `sr=b`, `sp=rw`, `spr=https`, expiracion y firma. Solo servidor. |
@@ -114,7 +114,7 @@ el encabezado Bearer antes de una demo de extremo a extremo.
    Un conflicto exige revisar el estado, no sobrescribirlo. Las operaciones ya
    admitidas pueden terminar; la propagacion de ajustes de Functions no es instantanea.
 4. Revocar/rotar sin codigo: cerrar, esperar que terminen las operaciones admitidas,
-   cambiar el hash y la expiracion, verificar propagacion/reinicio y reabrir.
+   cambiar el hash y revisar la expiracion opcional, verificar propagacion/reinicio y reabrir.
    Rotar credencial no restablece used. Nunca reabrir mientras subsistan workers
    con configuracion anterior o dudas de ejecucion.
 5. Restablecer cuota SOLO bajo supervision y con acceso cerrado, una vez confirmada
@@ -184,3 +184,26 @@ En desarrollo fuera de Azure no existe la identidad de la Function App:
 usar pruebas simuladas o modo sas explicitamente, nunca un bypass anonimo.
 La interrupcion despues del PUT puede seguir dejando una reserva pendiente;
 se conserva el procedimiento manual de recuperacion documentado arriba.
+
+
+## Credencial reutilizable: expiracion opcional
+
+Este cambio de codigo no modifica ajustes de Azure ni habilita el servicio.
+Solo la ausencia de VERIFIKA_DEMO_EXPIRES_UTC o una cadena exactamente vacia
+representa ausencia de vencimiento (expires=null internamente). No se recortan
+espacios: espacios, fechas invalidas, valores de otro tipo o fechas vencidas
+mantienen el rechazo 503. Una fecha configurada conserva su formato UTC estricto
+y se rechaza desde el instante exacto del vencimiento, antes y despues del CAS.
+Los ajustes con fecha existentes siguen funcionando sin cambios.
+
+La autorizacion sigue exigiendo VERIFIKA_DEMO_ENABLED=1, un hash SHA-256 valido,
+un Bearer de 43 caracteres y configuracion explicita de almacenamiento.
+La cuota, ETag, exclusividad y liberacion no cambian. La expiracion del SAS
+(si se elige ese modo) y de los tokens de identidad administrada es independiente;
+esta opcion no prolonga esas credenciales ni introduce fallback.
+
+Una clave sin vencimiento requiere revocacion explicita ante perdida o exposicion:
+cerrar nuevas admisiones, esperar las operaciones activas y sustituir su hash
+siguiendo el procedimiento anterior. No se restablece cuota al rotar. Tampoco se
+cancelan operaciones ya admitidas. La extension existente sigue siendo compatible;
+su almacenamiento continua limitado a la sesion hasta una fase posterior.
