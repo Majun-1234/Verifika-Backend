@@ -648,7 +648,10 @@ test('error HTTP real de Tavily no se transforma en neutral', async () => {
   assert.equal(result.jsonBody.verdict, undefined)
   assert.equal(f.requests.length, 2)
   assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [
-    ['verify_failed', { operation: 'search', code: 'HTTP_ERROR' }],
+    [
+      'verify_failed',
+      { operation: 'search', code: 'HTTP_ERROR', httpStatus: 429 },
+    ],
   ])
 })
 
@@ -1355,4 +1358,115 @@ test('2.4.2: contrato antiguo sigue valido y campos base siguen estrictos', () =
       () => validateExtraction(value),
       (error) => error.code === 'INVALID_RESPONSE'
     )
+})
+
+for (const status of [300, 400, 401, 403, 429, 500, 599]) {
+  for (const [operation, failAt] of [
+    ['extract', 1],
+    ['search', 2],
+    ['analyze', 3],
+  ]) {
+    test('HTTP status seguro ' + status + ' en ' + operation, async () => {
+      let cancelled = 0
+      const f = fixture(async (_, __, count) => {
+        if (count !== failAt)
+          return {
+            ok: true,
+            json: async () => (count === 1 ? providers[0][4] : providers[2][4]),
+          }
+        return {
+          ok: false,
+          status,
+          get headers() {
+            return assert.fail('No leer cabeceras')
+          },
+          get url() {
+            return assert.fail('No leer URL')
+          },
+          json() {
+            assert.fail('No leer JSON privado')
+          },
+          text() {
+            assert.fail('No leer cuerpo privado')
+          },
+          body: {
+            async cancel() {
+              cancelled++
+            },
+          },
+        }
+      })
+      const response = await f.run('PRIVATE_PROMPT')
+      assert.deepEqual(JSON.parse(JSON.stringify(response)), {
+        status: 502,
+        jsonBody: {
+          error:
+            'No se pudo completar la verificación. Intenta de nuevo en unos segundos.',
+        },
+      })
+      assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [
+        [
+          'verify_failed',
+          { operation, code: 'HTTP_ERROR', httpStatus: status },
+        ],
+      ])
+      assert.equal(f.requests.length, failAt)
+      assert.equal(cancelled, 1)
+      assert.equal(f.timers.size, 0)
+      assert.equal(
+        JSON.stringify([response, f.errors]).includes('FAKE_KEY'),
+        false
+      )
+      assert.equal(
+        JSON.stringify([response, f.errors]).includes('PRIVATE_PROMPT'),
+        false
+      )
+    })
+  }
+}
+test('HTTP status rechaza tipos, rangos y errores ajenos sin coercion', () => {
+  const { ProviderError, safeHttpStatus } = fixture(() =>
+    assert.fail('No red')
+  ).load('lib/providerHttp.js')
+  for (const status of [
+    undefined,
+    null,
+    '429',
+    true,
+    299,
+    600,
+    400.5,
+    NaN,
+    Infinity,
+    {},
+    {
+      valueOf() {
+        assert.fail('No coercion')
+      },
+    },
+  ]) {
+    const error = new ProviderError('HTTP_ERROR', status)
+    assert.equal(Object.hasOwn(error, 'httpStatus'), false)
+    error.httpStatus = status
+    assert.equal(safeHttpStatus(error), undefined)
+  }
+  for (const code of [
+    'TIMEOUT',
+    'NETWORK_ERROR',
+    'INVALID_RESPONSE',
+    'CONFIGURATION',
+    'OTHER',
+  ]) {
+    const error = new ProviderError(code, 429)
+    assert.equal(Object.hasOwn(error, 'httpStatus'), false)
+    error.httpStatus = 429
+    assert.equal(safeHttpStatus(error), undefined)
+  }
+  for (const error of [
+    null,
+    undefined,
+    { code: 'HTTP_ERROR', httpStatus: 429 },
+    new Error('PRIVATE'),
+  ])
+    assert.equal(safeHttpStatus(error), undefined)
 })

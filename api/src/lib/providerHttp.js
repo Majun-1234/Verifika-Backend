@@ -3,9 +3,16 @@ const GEMINI_TIMEOUT_MS = 30_000
 const TAVILY_TIMEOUT_MS = 15_000
 const OPERATION_TIMEOUT_MS = 60_000
 class ProviderError extends Error {
-  constructor(code) {
+  constructor(code, httpStatus) {
     super(code)
     this.code = code
+    if (
+      code === 'HTTP_ERROR' &&
+      Number.isInteger(httpStatus) &&
+      httpStatus >= 300 &&
+      httpStatus <= 599
+    )
+      this.httpStatus = httpStatus
   }
 }
 function createDeadline(ms, parentSignal) {
@@ -27,7 +34,7 @@ async function fetchJson(url, options, timeoutMs, parentSignal) {
     if (!response.ok) {
       // No leer ni incorporar el cuerpo de error; liberar la respuesta.
       await response.body?.cancel()
-      throw new ProviderError('HTTP_ERROR')
+      throw new ProviderError('HTTP_ERROR', response.status)
     }
     return await response.json()
   } catch (error) {
@@ -52,7 +59,17 @@ function safeErrorCode(error) {
     ? error.code
     : 'INTERNAL_ERROR'
 }
+function safeHttpStatus(error) {
+  return error instanceof ProviderError &&
+    error.code === 'HTTP_ERROR' &&
+    Number.isInteger(error.httpStatus) &&
+    error.httpStatus >= 300 &&
+    error.httpStatus <= 599
+    ? error.httpStatus
+    : undefined
+}
 module.exports = {
+  safeHttpStatus,
   GEMINI_TIMEOUT_MS,
   TAVILY_TIMEOUT_MS,
   OPERATION_TIMEOUT_MS,

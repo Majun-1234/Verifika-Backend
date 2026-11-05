@@ -8,6 +8,7 @@ const { hasUsableEvidence } = require('../lib/evidencePreparation')
 const {
   createDeadline,
   safeErrorCode,
+  safeHttpStatus,
   OPERATION_TIMEOUT_MS,
 } = require('../lib/providerHttp')
 const { app } = require('@azure/functions')
@@ -156,7 +157,12 @@ app.http('verify', {
         jsonBody: buildResponsePayload(sources, analysis),
       }
     } catch (err) {
-      context.error('verify_failed', { operation, code: safeErrorCode(err) })
+      const httpStatus = safeHttpStatus(err)
+      context.error('verify_failed', {
+        operation,
+        code: safeErrorCode(err),
+        ...(httpStatus === undefined ? {} : { httpStatus }),
+      })
       return {
         status: 502,
         jsonBody: {
