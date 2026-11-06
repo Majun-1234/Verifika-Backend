@@ -3,7 +3,7 @@
 // No publica ni despliega; la condicion de publicacion pertenece al YAML.
 const fs = require('node:fs')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { git: runGit } = require('./packaging/trusted-git.cjs')
 const { build, verify } = require('./packaging/package.cjs')
 const { check } = require('./packaging/zip.cjs')
 const ROOT = path.resolve(__dirname, '..')
@@ -13,12 +13,7 @@ function prepareDeployment(expectedCommit, outputRoot) {
     typeof outputRoot === 'string' && path.isAbsolute(outputRoot),
     'OUTPUT_ROOT_REQUIRED'
   )
-  const git = (args) =>
-    execFileSync('git', args, {
-      cwd: ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim()
+  const git = (args) => runGit(args, { cwd: ROOT }).trim()
   check(git(['rev-parse', 'HEAD']) === expectedCommit, 'CI_COMMIT_MISMATCH')
   check(git(['status', '--porcelain']) === '', 'DIRTY_CHECKOUT')
   check(

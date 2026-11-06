@@ -4,6 +4,8 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { check, safeName, encode, decode, walk, extract } = require('./zip.cjs')
+const { git } = require('./trusted-git.cjs')
+const { readArtifact } = require('./read-artifact.cjs')
 const ROOT = path.resolve(__dirname, '../..')
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex')
 function run(command, args, options = {}) {
@@ -17,9 +19,6 @@ function run(command, args, options = {}) {
   // No propagar stderr, stdout, URLs ni entorno en errores.
   check(!result.error && result.status === 0, 'SUBPROCESS_FAILED')
   return result.stdout
-}
-function git(args, options) {
-  return run('git', args, options)
 }
 function cleanEnv(home) {
   const env = {
@@ -431,9 +430,8 @@ if (require.main === module) {
   try {
     if (process.argv[2] === 'build')
       console.log(JSON.stringify(build(), null, 2))
-    else if (process.argv[2] === 'verify' && process.argv.length === 5) {
-      const zip = fs.readFileSync(process.argv[3])
-      const manifest = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'))
+    else if (process.argv[2] === 'verify' && process.argv.length === 4) {
+      const { zip, manifest } = readArtifact(process.argv[3])
       const entries = verify(zip, manifest)
       console.log(
         JSON.stringify({
@@ -442,7 +440,7 @@ if (require.main === module) {
           ...manifest.artifact,
         })
       )
-    } else throw new Error('USAGE_BUILD_OR_VERIFY_ZIP_MANIFEST')
+    } else throw new Error('USAGE_BUILD_OR_VERIFY_DIRECTORY')
   } catch (error) {
     // Solo codigos propios. Errores de parser/OS pueden contener datos del archivo.
     console.error(

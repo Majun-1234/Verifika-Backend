@@ -47,7 +47,7 @@ stages:
 
           - bash: |
               set -euo pipefail
-              npm ci --no-audit --no-fund
+              npm ci --ignore-scripts --no-audit --no-fund
             displayName: Instalar dependencias desde lockfile
             workingDirectory: $(Build.SourcesDirectory)/api
 

@@ -19,7 +19,7 @@ Desde la raíz del repositorio:
 node --test tests/providers.test.cjs tests/verify.test.cjs
 node --test scripts/packaging/test/packaging.test.cjs
 node scripts/packaging/package.cjs build
-node scripts/packaging/package.cjs verify artifacts/packages/build-XXXX/verifika-backend.zip artifacts/packages/build-XXXX/manifest.json
+node scripts/packaging/package.cjs verify artifacts/packages/build-XXXX
 ~~~
 
 Cada construcción usa un directorio nuevo artifacts/packages/build-XXXX/.
@@ -235,3 +235,29 @@ versiones y presencia de todas las dependencias del lockfile siguen validados.
 La prueba del ZIP real extraido exige carga sin dependencias externas ni red.
 Si se introduce en el futuro una llamada a CLI desde el backend, esta decision
 requiere revision; no habilitar lanzadores globalmente.
+
+## Lectura CLI y ejecutable Git confiable
+
+`verify <directorio>` recibe una carpeta elegida por el operador y lee exclusivamente
+`verifika-backend.zip` y `manifest.json`. Admite rutas con espacios y descargas fuera
+del repositorio. Sustituye la antigua interfaz de dos rutas. Rechaza componentes
+`..`, enlaces simb?licos/junctions en la ruta, archivos no regulares y escapes del
+directorio can?nico. No usar carpetas modificables por terceros durante la lectura;
+estas comprobaciones no constituyen un sandbox frente a un administrador hostil.
+Los errores del CLI siguen mostrando ?nicamente c?digos saneados.
+
+El adaptador CI y el empaquetador comparten una pol?tica expl?cita para Git:
+`/usr/bin/git` en Ubuntu/Linux (propietario root, sin escritura de grupo/otros en
+el ejecutable ni sus directorios); en Windows 11,
+`C:\Program Files\Git\cmd\git.exe` o
+`C:\Program Files (x86)\Git\cmd\git.exe`, con las ACL est?ndar protegidas
+por administradores. Se rechazan enlaces en esas rutas. No se consulta PATH,
+no hay variable de override y una instalaci?n no est?ndar falla de forma cerrada.
+Cambiar esta pol?tica exige revisi?n; no copiar Git al checkout ni relajar las ACL.
+La pol?tica conf?a en el sistema operativo y su instalaci?n administrativa, no
+certifica la integridad de un equipo ya comprometido.
+
+La instalaci?n de `api/` en Validate usa `--ignore-scripts`, igual que la
+instalaci?n aislada de producci?n. El lockfile y las dependencias actuales no
+requieren scripts de instalaci?n. Conservar los rechazos del empaquetador y
+revisar nuevamente este requisito al actualizar dependencias.
