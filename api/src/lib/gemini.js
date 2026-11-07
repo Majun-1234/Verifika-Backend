@@ -7,6 +7,8 @@ const {
   fetchJson,
   ProviderError,
   GEMINI_TIMEOUT_MS,
+  createDeadline,
+  safeHttpStatus,
 } = require('./providerHttp')
 const GEMINI_MODEL = 'gemini-3.5-flash-lite'
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
@@ -105,6 +107,26 @@ Instrucciones:
 - Responde en español, en tono simple y directo, sin tecnicismos.`
 }
 
+// A cancelled wait never starts another request and leaves no timer/listener behind.
+function waitForRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new ProviderError('TIMEOUT'))
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(new ProviderError('TIMEOUT'))
+    }
+    const timer = setTimeout(() => {
+      cleanup()
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /**
  * Analiza una afirmación contra las fuentes recolectadas (US04, US08, US09).
  * claim: frase específica extraída para buscar (más precisa que el texto crudo).
@@ -123,36 +145,55 @@ async function analyzeClaim(
     throw new ProviderError('CONFIGURATION')
   }
 
-  const data = await fetchJson(
-    GEMINI_ENDPOINT,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: buildPrompt(claim, originalText, sources, isLikelySatire),
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA,
-          temperature: 0.2,
-        },
-      }),
+  const options = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
     },
-    GEMINI_TIMEOUT_MS,
-    signal
-  )
-  return validateAnalysis(parseGeminiResponse(data))
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: buildPrompt(claim, originalText, sources, isLikelySatire),
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        temperature: 0.2,
+      },
+    }),
+  }
+  // Both attempts and the jitter share this budget; the parent bounds all providers.
+  const deadline = createDeadline(GEMINI_TIMEOUT_MS, signal)
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
+      try {
+        const data = await fetchJson(
+          GEMINI_ENDPOINT,
+          options,
+          GEMINI_TIMEOUT_MS,
+          deadline.signal
+        )
+        return validateAnalysis(parseGeminiResponse(data))
+      } catch (error) {
+        if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
+        if (attempt !== 0 || safeHttpStatus(error) !== 503) throw error
+        await waitForRetry(
+          500 + Math.floor(Math.random() * 501),
+          deadline.signal
+        )
+      }
+    }
+  } finally {
+    deadline.dispose()
+  }
 }
 
 module.exports = { analyzeClaim }

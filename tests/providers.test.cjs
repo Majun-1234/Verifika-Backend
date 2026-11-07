@@ -16,6 +16,7 @@ function fixture(
   const cache = new Map()
   const requests = []
   const errors = []
+  const quota = { reserved: 0, finished: 0 }
   function load(file) {
     file = path.resolve(__dirname, '../api/src', file)
     if (cache.has(file)) return cache.get(file)
@@ -43,8 +44,13 @@ function fixture(
         if (name === '../lib/demoAccess')
           return {
             authorizeDemo: () => ({}),
-            reserveDemo: async () => ({}),
-            finishDemo: async () => {},
+            reserveDemo: async () => {
+              quota.reserved++
+              return {}
+            },
+            finishDemo: async () => {
+              quota.finished++
+            },
             demoErrorResponse: () => ({ status: 503 }),
           }
         if (name === '@azure/functions')
@@ -74,6 +80,7 @@ function fixture(
     load,
     requests,
     errors,
+    quota,
     timers,
     tick(ms) {
       now += ms
@@ -1469,4 +1476,179 @@ test('HTTP status rechaza tipos, rangos y errores ajenos sin coercion', () => {
     new Error('PRIVATE'),
   ])
     assert.equal(safeHttpStatus(error), undefined)
+})
+
+const analysisArgs = ['claim', 'USER_PRIVATE_TEXT', [], false]
+function httpFailure(status) {
+  return {
+    ok: false,
+    status,
+    json: () => assert.fail('Do not read provider error body'),
+    text: () => assert.fail('Do not read provider error body'),
+    body: { cancel: async () => {} },
+  }
+}
+for (const succeeds of [true, false]) {
+  test(`analyze 503 retry: success=${succeeds}, same request and one quota admission`, async () => {
+    const f = fixture(async (_, options, count) => {
+      if (count === 1) return { ok: true, json: async () => providers[0][4] }
+      if (count === 2) return { ok: true, json: async () => providers[2][4] }
+      if (count === 3 || !succeeds) return httpFailure(503)
+      return { ok: true, json: async () => providers[1][4] }
+    })
+    const promise = f.run()
+    await flush()
+    assert.equal(f.requests.length, 3)
+    f.tick(499)
+    await flush()
+    assert.equal(f.requests.length, 3)
+    f.tick(501)
+    const result = await promise
+    assert.equal(result.status, succeeds ? 200 : 502)
+    assert.equal(f.requests.length, 4)
+    assert.equal(f.requests[2].url, f.requests[3].url)
+    for (const key of ['method', 'body', 'headers'])
+      assert.deepEqual(f.requests[2].options[key], f.requests[3].options[key])
+    assert.deepEqual(f.quota, { reserved: 1, finished: 1 })
+    assert.equal(f.timers.size, 0)
+    assert.equal(f.errors.length, succeeds ? 0 : 1)
+    if (!succeeds) {
+      assert.deepEqual(JSON.parse(JSON.stringify(f.errors)), [
+        [
+          'verify_failed',
+          { operation: 'analyze', code: 'HTTP_ERROR', httpStatus: 503 },
+        ],
+      ])
+      assert.equal(
+        result.jsonBody.error,
+        'No se pudo completar la verificaci\u00f3n. Intenta de nuevo en unos segundos.'
+      )
+    }
+    assert.doesNotMatch(
+      JSON.stringify([f.errors, result]),
+      /FAKE_KEY|USER_PRIVATE_TEXT/
+    )
+  })
+}
+for (const status of [400, 401, 403, 429, 500, 502, 504]) {
+  test(`analyze does not retry HTTP ${status}`, async () => {
+    const f = fixture(async () => httpFailure(status))
+    await assert.rejects(
+      f.load('lib/gemini.js').analyzeClaim(...analysisArgs),
+      (e) => e.httpStatus === status
+    )
+    assert.equal(f.requests.length, 1)
+    assert.equal(f.timers.size, 0)
+  })
+}
+for (const phase of ['before', 'wait', 'second']) {
+  test(`analyze cancellation ${phase} prevents further requests`, async () => {
+    const controller = new AbortController()
+    const f = fixture(async (_, { signal }, count) => {
+      if (count === 1) {
+        if (phase === 'before') controller.abort()
+        return httpFailure(503)
+      }
+      return pending(signal)
+    })
+    const promise = f
+      .load('lib/gemini.js')
+      .analyzeClaim(...analysisArgs, controller.signal)
+    const check = assert.rejects(promise, (e) => e.code === 'TIMEOUT')
+    await flush()
+    if (phase === 'second') {
+      f.tick(1000)
+      await flush()
+    }
+    controller.abort()
+    await check
+    assert.equal(f.requests.length, phase === 'second' ? 2 : 1)
+    assert.equal(f.timers.size, 0)
+  })
+}
+for (const duringWait of [true, false]) {
+  test(`analysis shared 30s budget expires during ${duringWait ? 'wait' : 'second attempt'}`, async () => {
+    const f = fixture(async (_, { signal }, count) => {
+      if (count === 1) {
+        f.tick(duringWait ? 29900 : 20000)
+        return httpFailure(503)
+      }
+      return pending(signal)
+    })
+    const promise = f.load('lib/gemini.js').analyzeClaim(...analysisArgs)
+    const check = assert.rejects(promise, (e) => e.code === 'TIMEOUT')
+    await flush()
+    if (!duringWait) {
+      f.tick(1000)
+      await flush()
+    }
+    f.tick(duringWait ? 100 : 9000)
+    await check
+    assert.equal(f.requests.length, duringWait ? 1 : 2)
+    assert.equal(f.timers.size, 0)
+  })
+}
+test('global 60s budget bounds retry and releases quota', async () => {
+  const f = fixture(async (_, { signal }, count) => {
+    if (count <= 2) {
+      f.tick(count === 1 ? 29000 : 14000)
+      return { ok: true, json: async () => providers[count === 1 ? 0 : 2][4] }
+    }
+    if (count === 3) return httpFailure(503)
+    return pending(signal)
+  })
+  const promise = f.run()
+  await flush()
+  f.tick(1000)
+  await flush()
+  assert.equal(f.requests.length, 4)
+  f.tick(16000)
+  const result = await promise
+  assert.equal(result.status, 502)
+  assert.deepEqual(f.quota, { reserved: 1, finished: 1 })
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.errors[0][1].code, 'TIMEOUT')
+})
+const analysisRetryCases = ['network', 'invalid-json', 'invalid-analysis']
+for (const kind of analysisRetryCases) {
+  test(`analyze does not retry ${kind}`, async () => {
+    const f = fixture(async () => {
+      if (kind === 'network') throw new Error('PRIVATE_KEY')
+      return {
+        ok: true,
+        json: async () => {
+          if (kind === 'invalid-json') throw new SyntaxError('PRIVATE_KEY')
+          return { candidates: [] }
+        },
+      }
+    })
+    await assert.rejects(f.load('lib/gemini.js').analyzeClaim(...analysisArgs))
+    assert.equal(f.requests.length, 1)
+    assert.equal(f.timers.size, 0)
+  })
+}
+test('abort after jitter timer fires prevents second fetch', async () => {
+  const controller = new AbortController()
+  const f = fixture(async () => httpFailure(503))
+  const promise = f
+    .load('lib/gemini.js')
+    .analyzeClaim(...analysisArgs, controller.signal)
+  const check = assert.rejects(promise, (e) => e.code === 'TIMEOUT')
+  await flush()
+  f.tick(1000)
+  controller.abort()
+  await check
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.timers.size, 0)
+})
+test('already aborted analysis starts no request', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  const f = fixture(async () => assert.fail('No request allowed'))
+  await assert.rejects(
+    f.load('lib/gemini.js').analyzeClaim(...analysisArgs, controller.signal),
+    (e) => e.code === 'TIMEOUT'
+  )
+  assert.equal(f.requests.length, 0)
+  assert.equal(f.timers.size, 0)
 })
