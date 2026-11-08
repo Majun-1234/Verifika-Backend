@@ -2,6 +2,7 @@ const { prepareEvidenceFragment } = require('./evidencePreparation')
 const {
   parseGeminiResponse,
   validateAnalysis,
+  validateSourceJustifications,
 } = require('./responseValidation')
 const {
   fetchJson,
@@ -44,12 +45,22 @@ const RESPONSE_SCHEMA = {
         type: 'OBJECT',
         properties: {
           url: { type: 'STRING' },
+          quote: {
+            type: 'STRING',
+            description:
+              'Cita literal continua del fragmento de esta fuente, maximo 300 caracteres. Para context puede estar vacia.',
+          },
+          reason: {
+            type: 'STRING',
+            description:
+              'Justificacion individual de la postura, maximo 300 caracteres. Para context puede estar vacia.',
+          },
           stance: {
             type: 'STRING',
             enum: ['supports', 'contradicts', 'context'],
           },
         },
-        required: ['url', 'stance'],
+        required: ['url', 'stance', 'quote', 'reason'],
       },
     },
   },
@@ -62,10 +73,7 @@ const RESPONSE_SCHEMA = {
   ],
 }
 
-function buildPrompt(claim, originalText, sources, isLikelySatire) {
-  const fragments = sources.map((source) =>
-    prepareEvidenceFragment(source, claim)
-  )
+function buildPrompt(claim, originalText, sources, isLikelySatire, fragments) {
   const sourcesBlock = sources
     .map(
       (s, i) =>
@@ -89,6 +97,7 @@ FUENTES ENCONTRADAS (sobre la afirmación específica):
 ${sourcesBlock || '(no se encontraron fuentes relacionadas)'}
 
 Instrucciones:
+- Para cada supports o contradicts, proporciona quote (cita literal continua del Contenido de esa misma fuente) y reason (justificacion individual), cada uno de maximo 300 caracteres. No traduzcas ni parafrasees la cita, no agregues puntos suspensivos ni combines pasajes. Si no puedes aportar ambos, usa context.
 - El orden de las fuentes y la procedencia del dominio no certifican autoridad ni veracidad. Comprueba la pertinencia del fragmento, qué dato aporta y si responde a la afirmación; una página institucional no relacionada tampoco es respaldo.
 - Varias URL que reproducen el mismo contenido no son evidencias independientes. No uses el número de fuentes como prueba de veracidad.
 - Una publicación social puede ser fuente primaria sobre lo publicado o sucedido allí, pero no prueba automáticamente la verdad de lo que afirma. Distingue ambas preguntas según el texto original.
@@ -145,6 +154,9 @@ async function analyzeClaim(
     throw new ProviderError('CONFIGURATION')
   }
 
+  const fragments = sources.map((source) =>
+    prepareEvidenceFragment(source, claim)
+  )
   const options = {
     method: 'POST',
     headers: {
@@ -157,7 +169,13 @@ async function analyzeClaim(
           role: 'user',
           parts: [
             {
-              text: buildPrompt(claim, originalText, sources, isLikelySatire),
+              text: buildPrompt(
+                claim,
+                originalText,
+                sources,
+                isLikelySatire,
+                fragments
+              ),
             },
           ],
         },
@@ -181,7 +199,11 @@ async function analyzeClaim(
           GEMINI_TIMEOUT_MS,
           deadline.signal
         )
-        return validateAnalysis(parseGeminiResponse(data))
+        return validateSourceJustifications(
+          validateAnalysis(parseGeminiResponse(data)),
+          sources,
+          fragments
+        )
       } catch (error) {
         if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
         if (attempt !== 0 || safeHttpStatus(error) !== 503) throw error

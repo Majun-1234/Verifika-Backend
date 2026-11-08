@@ -476,42 +476,45 @@ for (const confidence of [0, 100, 45.5]) {
   )
 }
 for (const stance of ['supports', 'contradicts', 'context']) {
-  test('stance valido ' + stance + ' y contenido opcional', async () => {
-    const results = [
-      { title: '', url: '', content: null },
-      { title: 'Fuente', url: 'https://example.org' },
-      {
-        title: 'Otra',
-        url: 'https://example.net',
-        content: 'Evidencia simulada',
-      },
-    ]
-    const analysis = {
-      ...validAnalysis,
-      sourceStances: results.map(({ url }) => ({ url, stance })),
-    }
-    const f = fixture(async (_, options, count) => ({
-      ok: true,
-      json: async () =>
-        count === 1
-          ? providers[0][4]
-          : count === 2
-            ? { results }
-            : wrapGemini(analysis),
-    }))
-    const result = await f.run()
-    assert.equal(result.status, 200)
-    assert.equal(result.jsonBody.sources.length, 3)
-    assert.ok(
-      result.jsonBody.sources.every(
-        (source) =>
-          source.stance === stance &&
-          ['name', 'domain', 'url', 'stance'].every(
-            (key) => typeof source[key] === 'string'
-          )
+  test(
+    'stance antiguo ' + stance + ' sin justificacion queda como contexto',
+    async () => {
+      const results = [
+        { title: '', url: '', content: null },
+        { title: 'Fuente', url: 'https://example.org' },
+        {
+          title: 'Otra',
+          url: 'https://example.net',
+          content: 'Evidencia simulada',
+        },
+      ]
+      const analysis = {
+        ...validAnalysis,
+        sourceStances: results.map(({ url }) => ({ url, stance })),
+      }
+      const f = fixture(async (_, options, count) => ({
+        ok: true,
+        json: async () =>
+          count === 1
+            ? providers[0][4]
+            : count === 2
+              ? { results }
+              : wrapGemini(analysis),
+      }))
+      const result = await f.run()
+      assert.equal(result.status, 200)
+      assert.equal(result.jsonBody.sources.length, 3)
+      assert.ok(
+        result.jsonBody.sources.every(
+          (source) =>
+            source.stance === 'context' &&
+            ['name', 'domain', 'url', 'stance'].every(
+              (key) => typeof source[key] === 'string'
+            )
+        )
       )
-    )
-  })
+    }
+  )
 }
 test('esquema invalido con contenido sensible no llega al log ni respuesta', async () => {
   const privateValue =
@@ -1650,5 +1653,304 @@ test('already aborted analysis starts no request', async () => {
     (e) => e.code === 'TIMEOUT'
   )
   assert.equal(f.requests.length, 0)
+  assert.equal(f.timers.size, 0)
+})
+
+const justificationUrl = 'https://instagram.com/p/public-evidence'
+const justificationFragment =
+  'La Tierra no tarda exactamente 365 dias. Aproximadamente 365 dias por orbita.'
+const validJustification = {
+  url: justificationUrl,
+  stance: 'supports',
+  quote: 'Aproximadamente 365 dias por orbita.',
+  reason: 'El fragmento indica una duracion aproximada.',
+}
+for (const [name, changes, expected] of [
+  ['literal', {}, 'supports'],
+  ['contradiction', { stance: 'contradicts' }, 'contradicts'],
+  [
+    'whitespace',
+    { quote: 'Aproximadamente\n 365\t dias por orbita.' },
+    'supports',
+  ],
+  [
+    'changed number',
+    { quote: 'Aproximadamente 366 dias por orbita.' },
+    'context',
+  ],
+  [
+    'removed negation',
+    { quote: 'La Tierra tarda exactamente 365 dias.' },
+    'context',
+  ],
+  [
+    'changed case',
+    { quote: 'aproximadamente 365 dias por orbita.' },
+    'context',
+  ],
+  [
+    'changed punctuation',
+    { quote: 'Aproximadamente 365 dias por orbita!' },
+    'context',
+  ],
+  ['paraphrase', { quote: 'Un giro dura alrededor de un anio.' }, 'context'],
+  ['ellipsis', { quote: 'La Tierra...365 dias.' }, 'context'],
+  ['missing quote', { quote: undefined }, 'context'],
+  ['missing reason', { reason: undefined }, 'context'],
+  ['empty quote', { quote: '  \n' }, 'context'],
+  ['empty reason', { reason: '  ' }, 'context'],
+  ['quote object', { quote: {} }, 'context'],
+  ['reason array', { reason: [] }, 'context'],
+  ['quote null', { quote: null }, 'context'],
+  ['reason numeric', { reason: 12 }, 'context'],
+  ['quote too long', { quote: 'x'.repeat(301) }, 'context'],
+  ['reason too long', { reason: 'x'.repeat(301) }, 'context'],
+  ['reason boundary', { reason: 'x'.repeat(300) }, 'supports'],
+]) {
+  test('justification: ' + name, () => {
+    const f = fixture(async () => assert.fail('No network'))
+    const { validateAnalysis, validateSourceJustifications } = f.load(
+      'lib/responseValidation.js'
+    )
+    const analysis = {
+      ...validAnalysis,
+      sourceStances: [{ ...validJustification, ...changes }],
+    }
+    const result = validateSourceJustifications(
+      validateAnalysis(analysis),
+      [{ url: justificationUrl }],
+      [justificationFragment]
+    )
+    assert.equal(result.sourceStances[0].stance, expected)
+  })
+}
+for (const content of ['', '  ', null]) {
+  test('justification: empty prepared fragment ' + String(content), () => {
+    const f = fixture(async () => assert.fail('No network'))
+    const { prepareEvidenceFragment } = f.load('lib/evidencePreparation.js')
+    const { validateSourceJustifications } = f.load('lib/responseValidation.js')
+    const source = { url: justificationUrl, content }
+    for (const stance of ['supports', 'contradicts']) {
+      const result = validateSourceJustifications(
+        {
+          ...validAnalysis,
+          sourceStances: [{ ...validJustification, stance }],
+        },
+        [source],
+        [prepareEvidenceFragment(source)]
+      )
+      assert.equal(result.sourceStances[0].stance, 'context')
+    }
+  })
+}
+for (const quote of ['x'.repeat(300), 'x'.repeat(301)]) {
+  test('justification: quote length boundary ' + quote.length, () => {
+    const f = fixture(async () => assert.fail('No network'))
+    const result = f
+      .load('lib/responseValidation.js')
+      .validateSourceJustifications(
+        { ...validAnalysis, sourceStances: [{ ...validJustification, quote }] },
+        [{ url: justificationUrl }],
+        ['x'.repeat(800)]
+      )
+    assert.equal(
+      result.sourceStances[0].stance,
+      quote.length === 300 ? 'supports' : 'context'
+    )
+  })
+}
+test('justification: accents and units are not normalized away', () => {
+  const f = fixture(async () => assert.fail('No network'))
+  const validate = f.load(
+    'lib/responseValidation.js'
+  ).validateSourceJustifications
+  const fragment = 'Duraci\u00f3n: 365 d\u00edas; velocidad: 30 km/s.'
+  for (const quote of ['Duracion: 365 dias', 'velocidad: 30 m/s.']) {
+    assert.equal(
+      validate(
+        { ...validAnalysis, sourceStances: [{ ...validJustification, quote }] },
+        [{ url: justificationUrl }],
+        [fragment]
+      ).sourceStances[0].stance,
+      'context'
+    )
+  }
+})
+test('justification: mixed sources, exact prepared prompt and unchanged HTTP contract', async () => {
+  const url2 = 'https://facebook.com/post/2'
+  const url3 = 'https://example.org/truncated'
+  const results = [
+    {
+      title: 'Social primary',
+      url: justificationUrl,
+      content: 'Log In\nFollow\n' + justificationFragment,
+    },
+    { title: 'Different source', url: url2, content: 'Un texto distinto.' },
+    {
+      title: 'Truncated',
+      url: url3,
+      content: 'x'.repeat(800) + 'HIDDEN_QUOTE',
+    },
+  ]
+  const analysis = {
+    ...validAnalysis,
+    verdict: 'trust',
+    confidence: 95,
+    sourceStances: [
+      validJustification,
+      { ...validJustification, url: url2 },
+      { ...validJustification, url: url3, quote: 'HIDDEN_QUOTE' },
+      { ...validJustification, url: 'https://unknown.example' },
+    ],
+  }
+  const f = fixture(async (_, options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? providers[0][4]
+        : count === 2
+          ? { results }
+          : wrapGemini(analysis),
+  }))
+  const result = await f.run()
+  assert.equal(result.status, 200)
+  assert.equal(f.requests.length, 3)
+  assert.deepEqual(
+    result.jsonBody.sources.map((x) => x.stance),
+    ['supports', 'context', 'context']
+  )
+  assert.equal(result.jsonBody.confidence, 95)
+  const prompt = JSON.parse(f.requests[2].options.body).contents[0].parts[0]
+    .text
+  assert.ok(prompt.includes('Contenido: ' + justificationFragment))
+  assert.ok(!prompt.includes('Log In'))
+  assert.ok(!prompt.includes('HIDDEN_QUOTE'))
+  assert.doesNotMatch(JSON.stringify(result.jsonBody), /"quote"|"reason"/)
+  assert.deepEqual(Object.keys(result.jsonBody).sort(), [
+    'confidence',
+    'evidence',
+    'explanation',
+    'sources',
+    'verdict',
+  ])
+})
+test('justification: all context does not recalibrate high confidence (known limitation)', async () => {
+  const analysis = {
+    ...validAnalysis,
+    verdict: 'trust',
+    confidence: 99,
+    sourceStances: [{ ...validJustification, quote: 'NOT_IN_FRAGMENT' }],
+  }
+  const f = fixture(async (_, options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? providers[0][4]
+        : count === 2
+          ? {
+              results: [
+                {
+                  title: 'Source',
+                  url: justificationUrl,
+                  content: justificationFragment,
+                },
+              ],
+            }
+          : wrapGemini(analysis),
+  }))
+  const result = await f.run()
+  assert.equal(result.jsonBody.sources[0].stance, 'context')
+  assert.equal(result.jsonBody.verdict, 'trust')
+  assert.equal(result.jsonBody.confidence, 99)
+})
+test('justification: duplicate matching references still degrade to context', async () => {
+  const analysis = {
+    ...validAnalysis,
+    sourceStances: [validJustification, validJustification],
+  }
+  const f = fixture(async (_, options, count) => ({
+    ok: true,
+    json: async () =>
+      count === 1
+        ? providers[0][4]
+        : count === 2
+          ? {
+              results: [
+                {
+                  title: 'Source',
+                  url: justificationUrl,
+                  content: justificationFragment,
+                },
+              ],
+            }
+          : wrapGemini(analysis),
+  }))
+  assert.equal((await f.run()).jsonBody.sources[0].stance, 'context')
+})
+test('justification: validation reuses the exact prompt fragments without preparing again', async () => {
+  const source = {
+    title: 'Source',
+    url: justificationUrl,
+    content: justificationFragment,
+  }
+  let prepared = 0
+  const f = fixture(async (_, options) => {
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text
+    assert.ok(prompt.includes('Contenido: ' + justificationFragment))
+    source.content = 'Changed after request preparation'
+    return {
+      ok: true,
+      json: async () =>
+        wrapGemini({ ...validAnalysis, sourceStances: [validJustification] }),
+    }
+  })
+  const preparation = f.load('lib/evidencePreparation.js')
+  const original = preparation.prepareEvidenceFragment
+  preparation.prepareEvidenceFragment = (...args) => {
+    prepared++
+    return original(...args)
+  }
+  const result = await f
+    .load('lib/gemini.js')
+    .analyzeClaim('claim', 'public text', [source], false)
+  assert.equal(prepared, 1)
+  assert.equal(result.sourceStances[0].stance, 'supports')
+})
+test('justification: 503 retry preserves new schema, request and validated stance', async () => {
+  const f = fixture(async (_, options, count) =>
+    count === 1
+      ? httpFailure(503)
+      : {
+          ok: true,
+          json: async () =>
+            wrapGemini({
+              ...validAnalysis,
+              sourceStances: [validJustification],
+            }),
+        }
+  )
+  const promise = f.load('lib/gemini.js').analyzeClaim(
+    'claim',
+    'public text',
+    [
+      {
+        title: 'Source',
+        url: justificationUrl,
+        content: justificationFragment,
+      },
+    ],
+    false
+  )
+  await flush()
+  f.tick(1000)
+  const result = await promise
+  assert.equal(result.sourceStances[0].stance, 'supports')
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[0].options.body, f.requests[1].options.body)
+  const schema = JSON.parse(f.requests[0].options.body).generationConfig
+    .responseSchema.properties.sourceStances.items
+  assert.ok(
+    schema.required.includes('quote') && schema.required.includes('reason')
+  )
   assert.equal(f.timers.size, 0)
 })
