@@ -3,16 +3,9 @@ const {
   parseGeminiResponse,
   validateExtraction,
 } = require('./responseValidation')
-const {
-  fetchJson,
-  ProviderError,
-  GEMINI_TIMEOUT_MS,
-} = require('./providerHttp')
-const {
-  getGeminiModels,
-  geminiEndpoint,
-  reportGeminiFailure,
-} = require('./geminiConfig')
+const { ProviderError } = require('./providerHttp')
+const { getGeminiModels } = require('./geminiConfig')
+const { withGeminiFallback } = require('./geminiFallback')
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -65,38 +58,35 @@ Tareas:
  * de un post largo se diluyan en la búsqueda por usar el texto completo.
  */
 async function extractClaim(text, signal, report) {
-  const { primary } = getGeminiModels()
+  const models = getGeminiModels()
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
     throw new ProviderError('CONFIGURATION')
   }
 
-  try {
-    const data = await fetchJson(
-      geminiEndpoint(primary),
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: buildPrompt(text) }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: RESPONSE_SCHEMA,
-            temperature: 0.1,
-          },
-        }),
+  const options = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: buildPrompt(text) }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        temperature: 0.1,
       },
-      GEMINI_TIMEOUT_MS,
-      signal
-    )
-    return validateExtraction(parseGeminiResponse(data))
-  } catch (error) {
-    reportGeminiFailure(report, primary, 'extract', error)
-    throw error
+    }),
   }
+  return withGeminiFallback(
+    models,
+    options,
+    signal,
+    report,
+    'extract',
+    (data) => validateExtraction(parseGeminiResponse(data))
+  )
 }
 
 module.exports = { extractClaim }

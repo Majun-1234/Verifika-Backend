@@ -4,19 +4,9 @@ const {
   validateAnalysis,
   validateSourceJustifications,
 } = require('./responseValidation')
-const {
-  fetchJson,
-  ProviderError,
-  GEMINI_TIMEOUT_MS,
-  createDeadline,
-  safeHttpStatus,
-  safeErrorCode,
-} = require('./providerHttp')
-const {
-  getGeminiModels,
-  geminiEndpoint,
-  reportGeminiFailure,
-} = require('./geminiConfig')
+const { ProviderError } = require('./providerHttp')
+const { getGeminiModels } = require('./geminiConfig')
+const { withGeminiFallback } = require('./geminiFallback')
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -120,26 +110,6 @@ Instrucciones:
 - Responde en español, en tono simple y directo, sin tecnicismos.`
 }
 
-// A cancelled wait never starts another request and leaves no timer/listener behind.
-function waitForRetry(ms, signal) {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(new ProviderError('TIMEOUT'))
-    const cleanup = () => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-    }
-    const onAbort = () => {
-      cleanup()
-      reject(new ProviderError('TIMEOUT'))
-    }
-    const timer = setTimeout(() => {
-      cleanup()
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 /**
  * Analiza una afirmación contra las fuentes recolectadas (US04, US08, US09).
  * claim: frase específica extraída para buscar (más precisa que el texto crudo).
@@ -193,44 +163,19 @@ async function analyzeClaim(
       },
     }),
   }
-  // Both attempts and the jitter share this budget; the parent bounds all providers.
-  const deadline = createDeadline(GEMINI_TIMEOUT_MS, signal)
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
-      const model = attempt === 0 ? models.primary : models.fallback
-      try {
-        const data = await fetchJson(
-          geminiEndpoint(model),
-          options,
-          attempt === 0 ? 18_000 : GEMINI_TIMEOUT_MS,
-          deadline.signal
-        )
-        return validateSourceJustifications(
-          validateAnalysis(parseGeminiResponse(data)),
-          sources,
-          fragments
-        )
-      } catch (error) {
-        reportGeminiFailure(report, model, 'analyze', error)
-        if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
-        if (
-          attempt !== 0 ||
-          !(
-            [503, 429].includes(safeHttpStatus(error)) ||
-            safeErrorCode(error) === 'TIMEOUT'
-          )
-        )
-          throw error
-        await waitForRetry(
-          500 + Math.floor(Math.random() * 501),
-          deadline.signal
-        )
-      }
-    }
-  } finally {
-    deadline.dispose()
-  }
+  return withGeminiFallback(
+    models,
+    options,
+    signal,
+    report,
+    'analyze',
+    (data) =>
+      validateSourceJustifications(
+        validateAnalysis(parseGeminiResponse(data)),
+        sources,
+        fragments
+      )
+  )
 }
 
 module.exports = { analyzeClaim }

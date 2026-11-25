@@ -185,7 +185,7 @@ for (const [file, method, args, budget, data] of providers) {
           (e) => e.code === 'TIMEOUT' && !e.message.includes('PRIVATE')
         )
         await flush()
-        if (method === 'analyzeClaim') {
+        if (method === 'analyzeClaim' || method === 'extractClaim') {
           f.tick(18000)
           await flush()
           f.tick(1000)
@@ -222,7 +222,7 @@ for (const [file, method, args, budget, data] of providers) {
       promise,
       (e) => e.code === 'HTTP_ERROR' && e.message === 'HTTP_ERROR'
     )
-    if (method === 'analyzeClaim') {
+    if (method === 'analyzeClaim' || method === 'extractClaim') {
       await flush()
       f.tick(1000)
     }
@@ -1403,7 +1403,7 @@ for (const status of [300, 400, 401, 403, 429, 500, 599]) {
       const f = fixture(async (_, __, count) => {
         if (
           count !== failAt &&
-          !(operation === 'analyze' && status === 429 && count > failAt)
+          !(operation !== 'search' && status === 429 && count > failAt)
         )
           return {
             ok: true,
@@ -1432,7 +1432,7 @@ for (const status of [300, 400, 401, 403, 429, 500, 599]) {
         }
       })
       const promise = f.run('PRIVATE_PROMPT')
-      if (operation === 'analyze' && status === 429) {
+      if (operation !== 'search' && status === 429) {
         await flush()
         f.tick(1000)
       }
@@ -1450,7 +1450,7 @@ for (const status of [300, 400, 401, 403, 429, 500, 599]) {
           { operation, code: 'HTTP_ERROR', httpStatus: status },
         ],
       ])
-      const extra = operation === 'analyze' && status === 429 ? 1 : 0
+      const extra = operation !== 'search' && status === 429 ? 1 : 0
       assert.equal(f.requests.length, failAt + extra)
       assert.equal(cancelled, 1 + extra)
       assert.equal(f.timers.size, 0)
@@ -2081,4 +2081,75 @@ test('configured models are shared by extraction and analysis, logs reach contex
   assert.equal(f.warnings.length, 1)
   assert.equal(f.warnings[0][1].model, 'gemini-primary')
   assert.doesNotMatch(JSON.stringify(f.warnings), /FAKE_KEY|USER_PRIVATE_TEXT/)
+})
+
+for (const failure of [503, 429, 'TIMEOUT']) {
+  test(`extraction resilience: primary ${failure} uses fallback within shared budget`, async () => {
+    const logs = []
+    const f = fixture(async (_, { signal }, count) => {
+      if (count === 1)
+        return failure === 'TIMEOUT' ? pending(signal) : httpFailure(failure)
+      return { ok: true, json: async () => providers[0][4] }
+    })
+    const promise = f
+      .load('lib/claimExtraction.js')
+      .extractClaim('USER_PRIVATE_TEXT', undefined, (data) => logs.push(data))
+    await flush()
+    if (failure === 'TIMEOUT') {
+      f.tick(17999)
+      await flush()
+      assert.equal(f.requests[0].options.signal.aborted, false)
+      f.tick(1)
+      await flush()
+      assert.equal(f.requests[0].options.signal.aborted, true)
+    }
+    f.tick(1000)
+    await promise
+    assert.equal(f.requests.length, 2)
+    assert.match(
+      f.requests[0].url,
+      /models\/gemini-3\.1-flash-lite:generateContent$/
+    )
+    assert.match(
+      f.requests[1].url,
+      /models\/gemini-3\.5-flash-lite:generateContent$/
+    )
+    assert.equal(f.requests[0].options.body, f.requests[1].options.body)
+    assert.equal(logs.length, 1)
+    assert.equal(logs[0].provider, 'gemini')
+    assert.equal(logs[0].model, 'gemini-3.1-flash-lite')
+    assert.equal(logs[0].operation, 'extract')
+    assert.equal(logs[0].code, failure === 'TIMEOUT' ? 'TIMEOUT' : 'HTTP_ERROR')
+    assert.doesNotMatch(JSON.stringify(logs), /FAKE_KEY|USER_PRIVATE_TEXT/)
+    assert.equal(f.timers.size, 0)
+  })
+}
+
+test('extraction fallback: global cancellation during wait prevents backup', async () => {
+  const f = fixture(async () => httpFailure(503))
+  const parent = new AbortController()
+  const promise = f
+    .load('lib/claimExtraction.js')
+    .extractClaim('USER_PRIVATE_TEXT', parent.signal)
+  const check = assert.rejects(promise, (e) => e.code === 'TIMEOUT')
+  await flush()
+  parent.abort()
+  await check
+  f.tick(1000)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.timers.size, 0)
+})
+
+test('extraction fallback: both 503 failures consume only one admission', async () => {
+  const f = fixture(async () => httpFailure(503))
+  const promise = f.run()
+  await flush()
+  f.tick(1000)
+  assert.equal((await promise).status, 502)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.quota.reserved, 1)
+  assert.equal(f.quota.finished, 1)
+  assert.equal(f.errors[0][1].operation, 'extract')
+  assert.equal(f.warnings.length, 2)
+  assert.equal(f.timers.size, 0)
 })
