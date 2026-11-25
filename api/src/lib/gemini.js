@@ -10,9 +10,13 @@ const {
   GEMINI_TIMEOUT_MS,
   createDeadline,
   safeHttpStatus,
+  safeErrorCode,
 } = require('./providerHttp')
-const GEMINI_MODEL = 'gemini-3.5-flash-lite'
-const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
+const {
+  getGeminiModels,
+  geminiEndpoint,
+  reportGeminiFailure,
+} = require('./geminiConfig')
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -147,8 +151,10 @@ async function analyzeClaim(
   originalText,
   sources,
   isLikelySatire,
-  signal
+  signal,
+  report
 ) {
+  const models = getGeminiModels()
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
     throw new ProviderError('CONFIGURATION')
@@ -192,11 +198,12 @@ async function analyzeClaim(
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
+      const model = attempt === 0 ? models.primary : models.fallback
       try {
         const data = await fetchJson(
-          GEMINI_ENDPOINT,
+          geminiEndpoint(model),
           options,
-          GEMINI_TIMEOUT_MS,
+          attempt === 0 ? 18_000 : GEMINI_TIMEOUT_MS,
           deadline.signal
         )
         return validateSourceJustifications(
@@ -205,8 +212,16 @@ async function analyzeClaim(
           fragments
         )
       } catch (error) {
+        reportGeminiFailure(report, model, 'analyze', error)
         if (deadline.signal.aborted) throw new ProviderError('TIMEOUT')
-        if (attempt !== 0 || safeHttpStatus(error) !== 503) throw error
+        if (
+          attempt !== 0 ||
+          !(
+            [503, 429].includes(safeHttpStatus(error)) ||
+            safeErrorCode(error) === 'TIMEOUT'
+          )
+        )
+          throw error
         await waitForRetry(
           500 + Math.floor(Math.random() * 501),
           deadline.signal

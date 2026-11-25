@@ -110,11 +110,13 @@ app.http('verify', {
     }
     const deadline = createDeadline(OPERATION_TIMEOUT_MS)
     let operation = 'extract'
+    const reportGemini = (details) =>
+      context.warn('gemini_attempt_failed', details)
     try {
       // 1) Identificar la afirmación puntual a verificar (US04) — evita que se
       //    diluya en posts largos con mucho contexto alrededor de un solo dato.
       const { claim, isLikelySatire, category, requiresOriginalSource } =
-        await extractClaim(text, deadline.signal)
+        await extractClaim(text, deadline.signal, reportGemini)
 
       // 2) Buscar fuentes sobre esa afirmación específica, no sobre el post entero.
       operation = 'search'
@@ -149,7 +151,8 @@ app.http('verify', {
         text,
         sources,
         isLikelySatire,
-        deadline.signal
+        deadline.signal,
+        reportGemini
       )
 
       return {

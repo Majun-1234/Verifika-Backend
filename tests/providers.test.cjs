@@ -16,6 +16,7 @@ function fixture(
   const cache = new Map()
   const requests = []
   const errors = []
+  const warnings = []
   const quota = { reserved: 0, finished: 0 }
   function load(file) {
     file = path.resolve(__dirname, '../api/src', file)
@@ -80,6 +81,7 @@ function fixture(
     load,
     requests,
     errors,
+    warnings,
     quota,
     timers,
     tick(ms) {
@@ -95,7 +97,10 @@ function fixture(
       load('functions/verify.js')
       return registration.handler(
         { json: async () => ({ text }) },
-        { error: (...args) => errors.push(args) }
+        {
+          error: (...args) => errors.push(args),
+          warn: (...args) => warnings.push(args),
+        }
       )
     },
   }
@@ -180,6 +185,17 @@ for (const [file, method, args, budget, data] of providers) {
           (e) => e.code === 'TIMEOUT' && !e.message.includes('PRIVATE')
         )
         await flush()
+        if (method === 'analyzeClaim') {
+          f.tick(18000)
+          await flush()
+          f.tick(1000)
+          await flush()
+          f.tick(11000)
+          await check
+          assert.equal(f.requests.length, 2)
+          assert.equal(f.timers.size, 0)
+          return
+        }
         f.tick(budget - 1)
         assert.equal(f.requests[0].options.signal.aborted, false)
         f.tick(1)
@@ -201,10 +217,16 @@ for (const [file, method, args, budget, data] of providers) {
         },
       },
     }))
-    await assert.rejects(
-      f.load('lib/' + file)[method](...args),
+    const promise = f.load('lib/' + file)[method](...args)
+    const check = assert.rejects(
+      promise,
       (e) => e.code === 'HTTP_ERROR' && e.message === 'HTTP_ERROR'
     )
+    if (method === 'analyzeClaim') {
+      await flush()
+      f.tick(1000)
+    }
+    await check
     assert.equal(cancelled, true)
     assert.equal(f.timers.size, 0)
   })
@@ -758,7 +780,7 @@ for (const [label, original, extracted] of [
       for (const request of f.requests) {
         assert.equal(
           request.url,
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent'
         )
         assert.equal(request.options.method, 'POST')
       }
@@ -1379,7 +1401,10 @@ for (const status of [300, 400, 401, 403, 429, 500, 599]) {
     test('HTTP status seguro ' + status + ' en ' + operation, async () => {
       let cancelled = 0
       const f = fixture(async (_, __, count) => {
-        if (count !== failAt)
+        if (
+          count !== failAt &&
+          !(operation === 'analyze' && status === 429 && count > failAt)
+        )
           return {
             ok: true,
             json: async () => (count === 1 ? providers[0][4] : providers[2][4]),
@@ -1406,7 +1431,12 @@ for (const status of [300, 400, 401, 403, 429, 500, 599]) {
           },
         }
       })
-      const response = await f.run('PRIVATE_PROMPT')
+      const promise = f.run('PRIVATE_PROMPT')
+      if (operation === 'analyze' && status === 429) {
+        await flush()
+        f.tick(1000)
+      }
+      const response = await promise
       assert.deepEqual(JSON.parse(JSON.stringify(response)), {
         status: 502,
         jsonBody: {
@@ -1420,8 +1450,9 @@ for (const status of [300, 400, 401, 403, 429, 500, 599]) {
           { operation, code: 'HTTP_ERROR', httpStatus: status },
         ],
       ])
-      assert.equal(f.requests.length, failAt)
-      assert.equal(cancelled, 1)
+      const extra = operation === 'analyze' && status === 429 ? 1 : 0
+      assert.equal(f.requests.length, failAt + extra)
+      assert.equal(cancelled, 1 + extra)
       assert.equal(f.timers.size, 0)
       assert.equal(
         JSON.stringify([response, f.errors]).includes('FAKE_KEY'),
@@ -1509,7 +1540,8 @@ for (const succeeds of [true, false]) {
     const result = await promise
     assert.equal(result.status, succeeds ? 200 : 502)
     assert.equal(f.requests.length, 4)
-    assert.equal(f.requests[2].url, f.requests[3].url)
+    assert.match(f.requests[2].url, /gemini-3\.1-flash-lite:/)
+    assert.match(f.requests[3].url, /gemini-3\.5-flash-lite:/)
     for (const key of ['method', 'body', 'headers'])
       assert.deepEqual(f.requests[2].options[key], f.requests[3].options[key])
     assert.deepEqual(f.quota, { reserved: 1, finished: 1 })
@@ -1533,7 +1565,7 @@ for (const succeeds of [true, false]) {
     )
   })
 }
-for (const status of [400, 401, 403, 429, 500, 502, 504]) {
+for (const status of [400, 401, 403, 500, 502, 504]) {
   test(`analyze does not retry HTTP ${status}`, async () => {
     const f = fixture(async () => httpFailure(status))
     await assert.rejects(
@@ -1953,4 +1985,100 @@ test('justification: 503 retry preserves new schema, request and validated stanc
     schema.required.includes('quote') && schema.required.includes('reason')
   )
   assert.equal(f.timers.size, 0)
+})
+
+for (const failure of [503, 429, 'TIMEOUT']) {
+  test(`provider resilience: primary ${failure} uses fallback within shared budget`, async () => {
+    const logs = []
+    const f = fixture(async (_, { signal }, count) => {
+      if (count === 1)
+        return failure === 'TIMEOUT' ? pending(signal) : httpFailure(failure)
+      return { ok: true, json: async () => providers[1][4] }
+    })
+    const promise = f
+      .load('lib/gemini.js')
+      .analyzeClaim(...analysisArgs, undefined, (data) => logs.push(data))
+    await flush()
+    if (failure === 'TIMEOUT') {
+      f.tick(17999)
+      await flush()
+      assert.equal(f.requests[0].options.signal.aborted, false)
+      f.tick(1)
+      await flush()
+      assert.equal(f.requests[0].options.signal.aborted, true)
+    }
+    f.tick(1000)
+    await promise
+    assert.equal(f.requests.length, 2)
+    assert.match(
+      f.requests[0].url,
+      /models\/gemini-3\.1-flash-lite:generateContent$/
+    )
+    assert.match(
+      f.requests[1].url,
+      /models\/gemini-3\.5-flash-lite:generateContent$/
+    )
+    assert.equal(f.requests[0].options.body, f.requests[1].options.body)
+    assert.equal(logs.length, 1)
+    assert.equal(logs[0].provider, 'gemini')
+    assert.equal(logs[0].model, 'gemini-3.1-flash-lite')
+    assert.equal(logs[0].operation, 'analyze')
+    assert.equal(logs[0].code, failure === 'TIMEOUT' ? 'TIMEOUT' : 'HTTP_ERROR')
+    assert.doesNotMatch(JSON.stringify(logs), /FAKE_KEY|USER_PRIVATE_TEXT/)
+    assert.equal(f.timers.size, 0)
+  })
+}
+for (const key of ['GEMINI_MODEL', 'GEMINI_FALLBACK_MODEL']) {
+  for (const value of [
+    '',
+    'https://invalid.example',
+    '../private',
+    'gemini-ok?key=PRIVATE',
+    'gemini-ok\n',
+    'x'.repeat(101),
+  ]) {
+    test(`model configuration rejects ${key} invalid value without fetching`, async () => {
+      const f = fixture(() => assert.fail('No network'), {
+        GEMINI_API_KEY: 'FAKE_KEY',
+        [key]: value,
+      })
+      for (const [file, method, args] of [
+        ['gemini.js', 'analyzeClaim', analysisArgs],
+        ['claimExtraction.js', 'extractClaim', ['text']],
+      ])
+        await assert.rejects(
+          f.load('lib/' + file)[method](...args),
+          (e) =>
+            e.code === 'CONFIGURATION' &&
+            !e.message.includes(value || 'PRIVATE')
+        )
+      assert.equal(f.requests.length, 0)
+    })
+  }
+}
+test('configured models are shared by extraction and analysis, logs reach context', async () => {
+  const f = fixture(
+    async (_, options, count) => {
+      if (count === 1) return { ok: true, json: async () => providers[0][4] }
+      if (count === 2) return { ok: true, json: async () => providers[2][4] }
+      if (count === 3) return httpFailure(503)
+      return { ok: true, json: async () => providers[1][4] }
+    },
+    {
+      GEMINI_API_KEY: 'FAKE_KEY',
+      TAVILY_API_KEY: 'FAKE_KEY',
+      GEMINI_MODEL: 'gemini-primary',
+      GEMINI_FALLBACK_MODEL: 'gemini-backup',
+    }
+  )
+  const promise = f.run()
+  await flush()
+  f.tick(1000)
+  assert.equal((await promise).status, 200)
+  assert.match(f.requests[0].url, /models\/gemini-primary:/)
+  assert.match(f.requests[2].url, /models\/gemini-primary:/)
+  assert.match(f.requests[3].url, /models\/gemini-backup:/)
+  assert.equal(f.warnings.length, 1)
+  assert.equal(f.warnings[0][1].model, 'gemini-primary')
+  assert.doesNotMatch(JSON.stringify(f.warnings), /FAKE_KEY|USER_PRIVATE_TEXT/)
 })

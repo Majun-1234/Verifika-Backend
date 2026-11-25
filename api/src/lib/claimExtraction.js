@@ -8,8 +8,11 @@ const {
   ProviderError,
   GEMINI_TIMEOUT_MS,
 } = require('./providerHttp')
-const GEMINI_MODEL = 'gemini-3.5-flash-lite'
-const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
+const {
+  getGeminiModels,
+  geminiEndpoint,
+  reportGeminiFailure,
+} = require('./geminiConfig')
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -61,33 +64,39 @@ Tareas:
  * Paso previo a la búsqueda (US04): evita que afirmaciones puntuales dentro
  * de un post largo se diluyan en la búsqueda por usar el texto completo.
  */
-async function extractClaim(text, signal) {
+async function extractClaim(text, signal, report) {
+  const { primary } = getGeminiModels()
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
     throw new ProviderError('CONFIGURATION')
   }
 
-  const data = await fetchJson(
-    GEMINI_ENDPOINT,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: buildPrompt(text) }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA,
-          temperature: 0.1,
+  try {
+    const data = await fetchJson(
+      geminiEndpoint(primary),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      }),
-    },
-    GEMINI_TIMEOUT_MS,
-    signal
-  )
-  return validateExtraction(parseGeminiResponse(data))
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: buildPrompt(text) }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: RESPONSE_SCHEMA,
+            temperature: 0.1,
+          },
+        }),
+      },
+      GEMINI_TIMEOUT_MS,
+      signal
+    )
+    return validateExtraction(parseGeminiResponse(data))
+  } catch (error) {
+    reportGeminiFailure(report, primary, 'extract', error)
+    throw error
+  }
 }
 
 module.exports = { extractClaim }

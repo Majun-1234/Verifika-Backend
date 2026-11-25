@@ -37,9 +37,13 @@ function fixture(failAt) {
   const dependency =
     (name, result) =>
     async (...args) => {
+      if (name !== 'search') {
+        assert.ok(args.at(-2) instanceof AbortSignal)
+        assert.equal(typeof args.at(-1), 'function')
+      }
       calls.push({
         name,
-        args: plain(name === 'search' ? [args[0], args[2]] : args.slice(0, -1)),
+        args: plain(name === 'search' ? [args[0], args[2]] : args.slice(0, -2)),
       })
       if (failAt === name)
         throw new Error(
